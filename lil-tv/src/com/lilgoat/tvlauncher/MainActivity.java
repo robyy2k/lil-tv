@@ -34,6 +34,7 @@ import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ScrollView;
 import android.widget.TextClock;
 import android.widget.TextView;
 import android.widget.Toast;
@@ -175,8 +176,12 @@ public class MainActivity extends Activity {
     private final List<View> appsViews = new ArrayList<>();
     private final List<View> dockItems = new ArrayList<>();
     // Tutorial do Lil Controller (v1.0.11): overlay com QR de instalacao.
+    // v1.0.12: virou menu de verdade — passos focaveis com rolagem e o
+    // link escrito abaixo do QR (feedback do Roberth: cortava embaixo).
     private FrameLayout tutorialOverlay;
     private View tutorialCloseBtn;
+    private View tutorialFirstStep;
+    private ScrollView tutorialScroll;
 
     private List<AppEntry> allApps = new ArrayList<>();
     private final Hardware hw = new Hardware();
@@ -711,7 +716,19 @@ public class MainActivity extends Activity {
         }
         tutorialOverlay.setVisibility(View.VISIBLE);
         tutorialOverlay.bringToFront();
-        if (tutorialCloseBtn != null) tutorialCloseBtn.requestFocus();
+        if (tutorialScroll != null) tutorialScroll.scrollTo(0, 0);
+        // Menu: o foco comeca no primeiro passo; D-pad para baixo desce
+        // pelos passos (a lista rola junto) ate o botao Fechar.
+        final View first = tutorialFirstStep != null
+                ? tutorialFirstStep : tutorialCloseBtn;
+        if (first != null) {
+            first.post(new Runnable() {
+                @Override
+                public void run() {
+                    first.requestFocus();
+                }
+            });
+        }
     }
 
     private void hideControllerTutorial() {
@@ -721,6 +738,37 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Um passo do tutorial como item de menu focavel (vidro no foco). */
+    private TextView tutorialStep(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(18);
+        tv.setLineSpacing(0, 1.15f);
+        tv.setTextColor(Color.WHITE);
+        tv.setFocusable(true);
+        tv.setFocusableInTouchMode(true);
+        tv.setId(View.generateViewId());
+        tv.setPadding(Glass.dp(this, 18), Glass.dp(this, 12),
+                Glass.dp(this, 18), Glass.dp(this, 12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = Glass.dp(this, 8);
+        tv.setLayoutParams(lp);
+        tv.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                v.setBackground(hasFocus
+                        ? Glass.liquidGlassFocused(MainActivity.this, 14, Glass.FRIO)
+                        : Glass.liquidGlass(MainActivity.this, 14, Glass.FRIO));
+                if (hasFocus) v.setElevation(Glass.dp(MainActivity.this, 6));
+                else v.setElevation(0);
+            }
+        });
+        tv.setBackground(Glass.liquidGlass(this, 14, Glass.FRIO));
+        return tv;
+    }
+
     private FrameLayout buildControllerTutorial() {
         FrameLayout overlay = new FrameLayout(this);
         overlay.setLayoutParams(new FrameLayout.LayoutParams(
@@ -728,26 +776,26 @@ public class MainActivity extends Activity {
         overlay.setBackgroundColor(0xE6050710);
         overlay.setVisibility(View.GONE);
 
+        // Painel maior e com margem segura: nada encosta nas bordas.
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.HORIZONTAL);
-        panel.setGravity(Gravity.CENTER_VERTICAL);
         panel.setBackground(Glass.liquidGlass(this, 28, Glass.FRIO));
         FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
-                Math.round(screenW * 0.78f), Math.round(screenH * 0.78f));
+                Math.round(screenW * 0.86f), Math.round(screenH * 0.88f));
         panelLp.gravity = Gravity.CENTER;
         panel.setLayoutParams(panelLp);
-        panel.setPadding(Glass.dp(this, 40), Glass.dp(this, 32),
-                Glass.dp(this, 40), Glass.dp(this, 32));
+        panel.setPadding(Glass.dp(this, 36), Glass.dp(this, 22),
+                Glass.dp(this, 36), Glass.dp(this, 22));
         overlay.addView(panel);
 
-        // Coluna de texto: o que e + passo a passo.
-        LinearLayout texts = new LinearLayout(this);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams textsLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        textsLp.rightMargin = Glass.dp(this, 36);
-        texts.setLayoutParams(textsLp);
-        panel.addView(texts);
+        // Coluna esquerda: titulo fixo + passos em lista rolavel (menu).
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        leftLp.rightMargin = Glass.dp(this, 36);
+        left.setLayoutParams(leftLp);
+        panel.addView(left);
 
         TextView title = new TextView(this);
         title.setText("Lil Controller");
@@ -755,19 +803,38 @@ public class MainActivity extends Activity {
         title.setTextColor(Color.WHITE);
         title.setTypeface(null, android.graphics.Typeface.BOLD);
         title.setFocusable(false);
-        texts.addView(title);
+        left.addView(title);
 
         TextView subtitle = new TextView(this);
         subtitle.setText("Controle o projetor pelo celular: D-pad, mídia, "
-                + "teclado e atalhos, sem precisar do controle físico.");
+                + "teclado e atalhos, sem precisar do controle físico. "
+                + "Use o D-pad para descer pelos passos.");
         subtitle.setTextSize(17);
+        subtitle.setLineSpacing(0, 1.15f);
         subtitle.setTextColor(0xCCFFFFFF);
         subtitle.setFocusable(false);
-        subtitle.setPadding(0, Glass.dp(this, 8), 0, Glass.dp(this, 20));
-        texts.addView(subtitle);
+        subtitle.setPadding(0, Glass.dp(this, 8), 0, Glass.dp(this, 16));
+        left.addView(subtitle);
+
+        tutorialScroll = new ScrollView(this);
+        tutorialScroll.setFocusable(false);
+        tutorialScroll.setVerticalScrollBarEnabled(true);
+        tutorialScroll.setScrollbarFadingEnabled(false);
+        tutorialScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        left.addView(tutorialScroll);
+
+        LinearLayout stepsBox = new LinearLayout(this);
+        stepsBox.setOrientation(LinearLayout.VERTICAL);
+        stepsBox.setPadding(0, Glass.dp(this, 4), Glass.dp(this, 14),
+                Glass.dp(this, 4));
+        tutorialScroll.addView(stepsBox, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
 
         String[] steps = {
-                "1. Aponte a câmera do celular para o QR code ao lado.",
+                "1. Aponte a câmera do celular para o QR code ao lado "
+                        + "(ou digite o endereço escrito abaixo dele).",
                 "2. Toque no link e baixe o arquivo LilController.apk.",
                 "3. Abra o arquivo e permita a instalação (se o Android "
                         + "perguntar, toque em \u201cInstalar mesmo assim\u201d).",
@@ -775,34 +842,30 @@ public class MainActivity extends Activity {
                         + "Wi-Fi do projetor — ele conecta sozinho.",
                 "5. Use o D-pad, os botões de mídia e o teclado do celular "
                         + "para comandar a Lil TV.",
+                "Pronto! Para fechar esta tela, desça até o botão Fechar "
+                        + "ou pressione VOLTAR no controle.",
         };
+        final List<TextView> stepViews = new ArrayList<>();
         for (String step : steps) {
-            TextView tv = new TextView(this);
-            tv.setText(step);
-            tv.setTextSize(17);
-            tv.setTextColor(Color.WHITE);
-            tv.setFocusable(false);
-            tv.setPadding(0, Glass.dp(this, 5), 0, Glass.dp(this, 5));
-            texts.addView(tv);
+            TextView tv = tutorialStep(step);
+            stepsBox.addView(tv);
+            stepViews.add(tv);
         }
+        tutorialFirstStep = stepViews.get(0);
 
-        TextView hint = new TextView(this);
-        hint.setText("Pressione VOLTAR no controle para fechar.");
-        hint.setTextSize(14);
-        hint.setTextColor(0x99FFFFFF);
-        hint.setFocusable(false);
-        hint.setPadding(0, Glass.dp(this, 18), 0, 0);
-        texts.addView(hint);
-
-        // Coluna do QR: cartao branco com o codigo grande e nitido.
+        // Coluna do QR: codigo + link escrito + Fechar, tudo cabendo
+        // inteiro na altura do painel (QR menor que na v1.0.11).
         LinearLayout qrCol = new LinearLayout(this);
         qrCol.setOrientation(LinearLayout.VERTICAL);
         qrCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        qrCol.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
         panel.addView(qrCol);
 
         FrameLayout qrCard = new FrameLayout(this);
         qrCard.setBackground(Glass.liquidGlass(this, 20, Glass.NEUTRO));
-        int qrSize = Math.round(screenH * 0.52f);
+        int qrSize = Math.round(screenH * 0.33f);
         qrCard.setLayoutParams(new LinearLayout.LayoutParams(qrSize, qrSize));
         qrCard.setPadding(Glass.dp(this, 14), Glass.dp(this, 14),
                 Glass.dp(this, 14), Glass.dp(this, 14));
@@ -816,25 +879,72 @@ public class MainActivity extends Activity {
 
         TextView qrLabel = new TextView(this);
         qrLabel.setText("Aponte a câmera do celular");
-        qrLabel.setTextSize(15);
+        qrLabel.setTextSize(16);
         qrLabel.setTextColor(0xCCFFFFFF);
         qrLabel.setGravity(Gravity.CENTER);
         qrLabel.setFocusable(false);
-        qrLabel.setPadding(0, Glass.dp(this, 12), 0, Glass.dp(this, 16));
+        qrLabel.setPadding(0, Glass.dp(this, 8), 0, Glass.dp(this, 10));
         qrCol.addView(qrLabel);
+
+        // Link escrito p/ quem nao tem camera (pedido do Roberth).
+        TextView linkHint = new TextView(this);
+        linkHint.setText("Sem câmera? Digite este endereço\n"
+                + "no navegador do celular:");
+        linkHint.setTextSize(15);
+        linkHint.setLineSpacing(0, 1.15f);
+        linkHint.setTextColor(0xCCFFFFFF);
+        linkHint.setGravity(Gravity.CENTER);
+        linkHint.setFocusable(false);
+        qrCol.addView(linkHint);
+
+        TextView link = new TextView(this);
+        link.setText("github.com/robyy2k/\nlil-tv/releases");
+        link.setTextSize(19);
+        link.setLineSpacing(0, 1.15f);
+        link.setTextColor(0xFF7DD3FC);
+        link.setTypeface(null, android.graphics.Typeface.BOLD);
+        link.setGravity(Gravity.CENTER);
+        link.setFocusable(false);
+        link.setPadding(Glass.dp(this, 16), Glass.dp(this, 8),
+                Glass.dp(this, 16), Glass.dp(this, 8));
+        link.setBackground(Glass.liquidGlass(this, 14, Glass.FRIO));
+        LinearLayout.LayoutParams linkLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        linkLp.topMargin = Glass.dp(this, 8);
+        linkLp.bottomMargin = Glass.dp(this, 10);
+        link.setLayoutParams(linkLp);
+        qrCol.addView(link);
+
+        // Espaco flexivel empurra o Fechar para a base da coluna,
+        // sempre inteiro e visivel.
+        View spacer = new View(this);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(
+                1, 0, 1f));
+        qrCol.addView(spacer);
 
         TextView close = new TextView(this);
         close.setText("Fechar");
-        close.setTextSize(17);
+        close.setTextSize(18);
         close.setTextColor(Color.WHITE);
         close.setTypeface(null, android.graphics.Typeface.BOLD);
         close.setGravity(Gravity.CENTER);
         close.setFocusable(true);
         close.setFocusableInTouchMode(true);
         close.setId(View.generateViewId());
-        close.setPadding(Glass.dp(this, 36), Glass.dp(this, 12),
-                Glass.dp(this, 36), Glass.dp(this, 12));
-        close.setBackground(Glass.liquidGlassFocused(this, 14, Glass.FRIO));
+        close.setPadding(Glass.dp(this, 44), Glass.dp(this, 11),
+                Glass.dp(this, 44), Glass.dp(this, 11));
+        close.setBackground(Glass.liquidGlass(this, 14, Glass.FRIO));
+        close.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                v.setBackground(hasFocus
+                        ? Glass.liquidGlassFocused(MainActivity.this, 14, Glass.FRIO)
+                        : Glass.liquidGlass(MainActivity.this, 14, Glass.FRIO));
+                if (hasFocus) v.setElevation(Glass.dp(MainActivity.this, 6));
+                else v.setElevation(0);
+            }
+        });
         close.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -843,6 +953,24 @@ public class MainActivity extends Activity {
         });
         tutorialCloseBtn = close;
         qrCol.addView(close);
+
+        // Fiacao do menu: baixo desce passo a passo ate o Fechar,
+        // cima volta; direita de qualquer passo vai ao Fechar e
+        // esquerda do Fechar volta ao ultimo passo. Nada escapa
+        // para o dock/fileiras enquanto o tutorial esta aberto.
+        for (int i = 0; i < stepViews.size(); i++) {
+            TextView tv = stepViews.get(i);
+            tv.setNextFocusUpId(i == 0 ? tv.getId()
+                    : stepViews.get(i - 1).getId());
+            tv.setNextFocusDownId(i == stepViews.size() - 1
+                    ? close.getId() : stepViews.get(i + 1).getId());
+            tv.setNextFocusRightId(close.getId());
+            tv.setNextFocusLeftId(tv.getId());
+        }
+        close.setNextFocusUpId(stepViews.get(stepViews.size() - 1).getId());
+        close.setNextFocusDownId(close.getId());
+        close.setNextFocusRightId(close.getId());
+        close.setNextFocusLeftId(stepViews.get(stepViews.size() - 1).getId());
 
         return overlay;
     }

@@ -56,7 +56,7 @@ jobs:
           "$BT/aapt2" compile --dir res -o build/res.zip
           "$BT/aapt2" link -o build/base.apk -I "$AJ" --manifest AndroidManifest.xml \
             --java build/gen --min-sdk-version 28 --target-sdk-version 30 \
-            --version-code 12 --version-name 1.0.11 build/res.zip
+            --version-code 13 --version-name 1.0.12 build/res.zip
           javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$AJ" \
             -classpath "$BT/core-lambda-stubs.jar" -Xlint:-options \
             -d build/classes $(find src build/gen -name '*.java')
@@ -73,14 +73,15 @@ jobs:
             --out build/LilTV.apk build/aligned.apk
           "$BT/apksigner" verify build/LilTV.apk && ls -lh build/LilTV.apk
 
-      - name: Publicar release v1.0.11
+      - name: Publicar release v1.0.12
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v1.0.11
-          name: Lil TV v1.0.11 + Lil Controller v2.1
+          tag_name: v1.0.12
+          name: Lil TV v1.0.12 + Lil Controller v2.1
           body: |
-            **Lil TV v1.0.11** — novo item **Lil Controller** no dock: abre o
-            tutorial de instalação com QR code para baixar o controle no celular.
+            **Lil TV v1.0.12** — tutorial do **Lil Controller** refeito como
+            menu navegável por D-pad, com rolagem até o fim e o endereço
+            escrito abaixo do QR code para quem não tem câmera.
 
             **Lil Controller v2.1** — antigo "Controle HY320", renomeado e com
             logo própria. Baixe pelo QR na tela do projetor ou direto pelo
