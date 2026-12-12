@@ -1,5 +1,6 @@
 package com.lilgoat.tvlauncher;
 
+import android.animation.ValueAnimator;
 import android.Manifest;
 import android.app.Activity;
 import android.app.usage.UsageStats;
@@ -33,6 +34,7 @@ import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
 import android.view.animation.DecelerateInterpolator;
+import android.view.animation.OvershootInterpolator;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -73,12 +75,17 @@ import java.util.Set;
  *  - Recentes e Apps viraram telas de
  *    grade (6 colunas) acessadas pelo menu lateral, com o menu contextual
  *    de segurar OK funcionando igual.
- *  - Skins (Skin.java): "Liquid Glass" (visual original) e "Letreiro
- *    Neon" (cinema de rua retro). Troca em Skins no menu lateral (ou em
- *    Ajustes), persiste em SharedPreferences e recria a Activity.
- *  - Icones proprios (AppIcons.java): tiles uniformes na linguagem da
- *    skin, glifos desenhados para os apps conhecidos e fallback elegante
- *    com o icone original sobre gradiente da cor dominante.
+ *  - Skins (Skin.java): "Liquid Glass" (visual original), "Letreiro
+ *    Neon" (cinema de rua retro) e "Cinema" (v1.3.0, variante
+ *    "Posteres" aprovada: editorial preto/vermelho, SEM showcase,
+ *    titulo "Cinema." e so os tres streamings — Nuvio, Crunchyroll e
+ *    YouCine — como posteres verticais numerados, com animacao suave
+ *    de foco ao navegar para os lados). Troca em Skins no
+ *    menu lateral (ou em Ajustes), persiste em
+ *    SharedPreferences e recria a Activity.
+ *  - Icones (AppIcons.java): o icone ORIGINAL de cada app, com recorte
+ *    arredondado, respiro uniforme e moldura/fundo discreto na paleta
+ *    da skin — identidade do app preservada.
  *
  * Foco: fiacao explicita, SEM escala no foco (neste aparelho a escala de
  * View nao e aplicada na vertical e cortava o anel — ver historico da
@@ -99,6 +106,8 @@ public class MainActivity extends Activity {
     private static final int SCREEN_HOME = 0;
     private static final int SCREEN_APPS = 1;
     private static final int SCREEN_RECENTS = 3;
+    /** Fileira Recentes na home (Liquid Glass/Neon), p/ foco/restaurar. */
+    private static final int ROW_HOME_RECENTS = 4;
 
     private static final String SHOWCASE_DIR = "/sdcard/LilTV/showcase/";
     private static final long SHOWCASE_INTERVAL_MS = 18_000;
@@ -121,6 +130,15 @@ public class MainActivity extends Activity {
                     "Maverick treina uma nova geração de pilotos para uma missão quase impossível."},
             {"BATMAN", "showcase_08-batman.jpg",
                     "Em seu segundo ano, Batman enfrenta o Charada nas ruas de Gotham."},
+    };
+
+    /** Skin Cinema: a home mostra SOMENTE estes tres apps de streaming. */
+    private static final String[][] CINEMA_STREAMING = {
+            {"com.nuvio.app", "Nuvio", "Sua biblioteca de filmes e séries"},
+            {"com.crunchyroll.crunchyroid", "Crunchyroll",
+                    "Anime, do clássico ao lançamento"},
+            {"com.world.youcinetv", "YouCine",
+                    "Catálogo completo pra maratonar"},
     };
 
     private static final String[] DEFAULT_FAVS = {
@@ -181,7 +199,16 @@ public class MainActivity extends Activity {
     private View appsScreen;
     private View recentsScreen;
     private HorizontalScrollView favScroll;
+    private View recentHomeSection;
+    private HorizontalScrollView recentHomeScroll;
+    private LinearLayout recentHomeRow;
+    private final List<View> homeRecentViews = new ArrayList<>();
+    private final Map<View, ValueAnimator> cinemaAnimators = new HashMap<>();
+    private final Map<View, Object[]> cinemaHolders = new HashMap<>();
     private LinearLayout favRow;
+    private FrameLayout cinemaPosterRow;
+    private View cinemaTitleBlock;
+    private int cinemaFocusIndex = 1;
     private LinearLayout appsGrid;
     private LinearLayout recentsGrid;
     private ScrollView appsScrollView;
@@ -368,12 +395,22 @@ public class MainActivity extends Activity {
                         closeSideMenu(true);
                         return true;
                     }
-                } else if (code == KeyEvent.KEYCODE_MENU) {
+                } else if (code == KeyEvent.KEYCODE_MENU
+                        || (Skin.isCinema() && currentScreen == SCREEN_HOME
+                        && (code == KeyEvent.KEYCODE_DPAD_UP
+                        || code == KeyEvent.KEYCODE_DPAD_DOWN))) {
+                    // Cinema: ◀▶ sao do carrossel; menu abre com ▲/▼
+                    // ou tecla MENU (dica "▲ MENU" no rodape).
                     openSideMenu();
                     return true;
                 } else if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
                     View focused = getCurrentFocus();
-                    if (focused != null && leftEdgeViews.contains(focused)) {
+                    // Home Cinema: ◀▶ em loop infinito entre os posteres;
+                    // o menu lateral abre pela tecla MENU.
+                    boolean cinemaHome = Skin.isCinema()
+                            && currentScreen == SCREEN_HOME;
+                    if (!cinemaHome && focused != null
+                            && leftEdgeViews.contains(focused)) {
                         openSideMenu();
                         return true;
                     }
@@ -432,49 +469,71 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(bgView);
 
-        showcaseA = new ImageView(this);
-        showcaseA.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        showcaseA.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        showcaseA.setAlpha(0f);
-        root.addView(showcaseA);
-        showcaseB = new ImageView(this);
-        showcaseB.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        showcaseB.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        showcaseB.setAlpha(0f);
-        root.addView(showcaseB);
-
-        // Scrims de legibilidade (topo e base), sem apagar a imagem.
-        View topScrim = new View(this);
-        topScrim.setBackground(new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{Skin.isNeon() ? 0xB3070510 : 0x8C000000, 0x00000000}));
-        FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.round(screenH * 0.24f));
-        topLp.gravity = Gravity.TOP;
-        topScrim.setLayoutParams(topLp);
-        root.addView(topScrim);
-        View bottomScrim = new View(this);
-        bottomScrim.setBackground(new GradientDrawable(
-                GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x00000000, Skin.isNeon() ? 0xD9070510 : 0xA6000000}));
-        FrameLayout.LayoutParams botLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.round(screenH * 0.52f));
-        botLp.gravity = Gravity.BOTTOM;
-        bottomScrim.setLayoutParams(botLp);
-        root.addView(bottomScrim);
-
-        // Scanlines do Letreiro Neon sobre o showcase (estatico, barato).
-        Drawable scan = Skin.scanlines();
-        if (scan != null) {
-            View scanView = new View(this);
-            scanView.setBackground(scan);
-            scanView.setFocusable(false);
-            scanView.setLayoutParams(new FrameLayout.LayoutParams(
+        if (Skin.isCinema()) {
+            // Cinema "Posteres": fundo preto com glow vermelho + grao,
+            // SEM showcase/filmes girando e sem imagem de fundo.
+            root.setBackgroundColor(Color.BLACK);
+            bgView.setVisibility(View.GONE);
+            View backdrop = new View(this);
+            backdrop.setBackground(Skin.cinemaBackdrop(this));
+            backdrop.setFocusable(false);
+            backdrop.setLayoutParams(new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
-            root.addView(scanView);
+            root.addView(backdrop);
+            // Views do showcase existem (outros fluxos as referenciam),
+            // mas ficam fora de cena nesta skin.
+            showcaseA = new ImageView(this);
+            showcaseA.setVisibility(View.GONE);
+            root.addView(showcaseA);
+            showcaseB = new ImageView(this);
+            showcaseB.setVisibility(View.GONE);
+            root.addView(showcaseB);
+        } else {
+            showcaseA = new ImageView(this);
+            showcaseA.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            showcaseA.setLayoutParams(new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            showcaseA.setAlpha(0f);
+            root.addView(showcaseA);
+            showcaseB = new ImageView(this);
+            showcaseB.setScaleType(ImageView.ScaleType.CENTER_CROP);
+            showcaseB.setLayoutParams(new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+            showcaseB.setAlpha(0f);
+            root.addView(showcaseB);
+
+            // Scrims de legibilidade (topo e base), sem apagar a imagem.
+            View topScrim = new View(this);
+            topScrim.setBackground(new GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{Skin.isNeon() ? 0xB3070510 : 0x8C000000, 0x00000000}));
+            FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.round(screenH * 0.24f));
+            topLp.gravity = Gravity.TOP;
+            topScrim.setLayoutParams(topLp);
+            root.addView(topScrim);
+            View bottomScrim = new View(this);
+            bottomScrim.setBackground(new GradientDrawable(
+                    GradientDrawable.Orientation.TOP_BOTTOM,
+                    new int[]{0x00000000, Skin.isNeon() ? 0xD9070510 : 0xA6000000}));
+            FrameLayout.LayoutParams botLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Math.round(screenH * 0.52f));
+            botLp.gravity = Gravity.BOTTOM;
+            bottomScrim.setLayoutParams(botLp);
+            root.addView(bottomScrim);
+
+            // Scanlines do Letreiro Neon sobre o showcase (estatico, barato).
+            Drawable scan = Skin.scanlines();
+            if (scan != null) {
+                View scanView = new View(this);
+                scanView.setBackground(scan);
+                scanView.setFocusable(false);
+                scanView.setLayoutParams(new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.MATCH_PARENT));
+                root.addView(scanView);
+            }
         }
 
         homeScreen = buildHomeScreen();
@@ -485,6 +544,7 @@ public class MainActivity extends Activity {
         root.addView(recentsScreen);
 
         sideHandle = buildSideHandle();
+        if (Skin.isCinema()) sideHandle.setVisibility(View.GONE);
         root.addView(sideHandle);
         sideMenu = buildSideMenu();
         root.addView(sideMenu);
@@ -517,8 +577,220 @@ public class MainActivity extends Activity {
         setContentView(root);
     }
 
+    /**
+     * Home da skin Cinema — variante "Posteres" aprovada pelo Roberth
+     * (cinema-previa-a.png): editorial a esquerda, eyebrow "SESSAO
+     * PRIVADA", titulo "Cinema." extra-light com ponto vermelho,
+     * subtitulo curto e somente os tres posteres verticais numerados.
+     * Sem showcase, sem filmes girando. Relogio/clima discretos no topo,
+     * linha de luz sob os posteres, "◀ MENU" / "OK ABRIR" nos cantos.
+     */
+    private View buildCinemaHome() {
+        FrameLayout content = new FrameLayout(this);
+        content.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        content.setClipChildren(false);
+
+        // Marca discreta no topo esquerdo: "LIL TV • CINEMA".
+        LinearLayout brand = new LinearLayout(this);
+        brand.setOrientation(LinearLayout.HORIZONTAL);
+        brand.setGravity(Gravity.CENTER_VERTICAL);
+        brand.setFocusable(false);
+        FrameLayout.LayoutParams brandLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        brandLp.leftMargin = Math.round(screenW * 0.050f);
+        brandLp.topMargin = Math.round(screenH * 0.052f);
+        brand.setLayoutParams(brandLp);
+        TextView brandA = cinemaText("LIL TV", 10, 0xFFF5E9E2, true, 0.34f);
+        brand.addView(brandA);
+        TextView brandDot = cinemaText(" • ", 10, Skin.CINEMA_RED_BRIGHT, true, 0f);
+        brand.addView(brandDot);
+        TextView brandB = cinemaText("CINEMA", 10,
+                withAlphaCinema(Skin.CINEMA_TEXT, 150), false, 0.34f);
+        brand.addView(brandB);
+        content.addView(brand);
+
+        // Topo direito: clima + timer + relogio (wifi/bt fora de cena).
+        LinearLayout chip = new LinearLayout(this);
+        chip.setOrientation(LinearLayout.HORIZONTAL);
+        chip.setGravity(Gravity.CENTER_VERTICAL);
+        chip.setFocusable(false);
+        FrameLayout.LayoutParams chipLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        chipLp.gravity = Gravity.TOP | Gravity.RIGHT;
+        chipLp.rightMargin = Math.round(screenW * 0.050f);
+        chipLp.topMargin = Math.round(screenH * 0.040f);
+        chip.setLayoutParams(chipLp);
+        weatherView = cinemaText("", 10,
+                withAlphaCinema(Skin.CINEMA_TEXT, 165), false, 0.22f);
+        weatherView.setVisibility(View.GONE);
+        weatherView.setPadding(0, 0, Glass.dp(this, 26), 0);
+        chip.addView(weatherView);
+        timerChipView = chipText(13, 0xFFFBBF24, true);
+        timerChipView.setVisibility(View.GONE);
+        chip.addView(timerChipView);
+        dateView = chipText(13, Skin.textSecondary(), false);
+        dateView.setVisibility(View.GONE);
+        chip.addView(dateView);
+        TextClock clock = new TextClock(this);
+        clock.setFormat12Hour("HH:mm");
+        clock.setFormat24Hour("HH:mm");
+        clock.setTextSize(20);
+        clock.setTextColor(0xFFF5E9E2);
+        clock.setTypeface(Skin.cinemaLightTypeface());
+        clock.setFocusable(false);
+        chip.addView(clock);
+        wifiIcon = new ImageView(this);
+        wifiIcon.setImageResource(R.drawable.ic_wifi);
+        wifiIcon.setVisibility(View.GONE);
+        chip.addView(wifiIcon);
+        btIcon = new ImageView(this);
+        btIcon.setImageResource(R.drawable.ic_bluetooth);
+        btIcon.setVisibility(View.GONE);
+        chip.addView(btIcon);
+        content.addView(chip);
+
+        // Bloco editorial: eyebrow + titulo + subtitulo (parallax leve).
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.setFocusable(false);
+        titles.setClipChildren(false);
+        FrameLayout.LayoutParams titlesLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        titlesLp.leftMargin = Math.round(screenW * 0.073f);
+        titlesLp.topMargin = Math.round(screenH * 0.132f);
+        titles.setLayoutParams(titlesLp);
+        TextView eyebrow = cinemaText("SESSÃO PRIVADA", 9,
+                Skin.CINEMA_RED_BRIGHT, true, 0.46f);
+        titles.addView(eyebrow);
+        LinearLayout titleRow = new LinearLayout(this);
+        titleRow.setOrientation(LinearLayout.HORIZONTAL);
+        titleRow.setGravity(Gravity.BOTTOM);
+        titleRow.setFocusable(false);
+        titleRow.setClipChildren(false);
+        TextView title = new TextView(this);
+        title.setText("Cinema");
+        title.setTextSize(46);
+        title.setTextColor(0xFFF7F2EC);
+        title.setTypeface(Skin.cinemaLightTypeface());
+        title.setIncludeFontPadding(false);
+        title.setFocusable(false);
+        titleRow.addView(title);
+        View dot = new View(this);
+        int dotSize = Math.round(screenH * 0.016f);
+        LinearLayout.LayoutParams dotLp = new LinearLayout.LayoutParams(dotSize, dotSize);
+        dotLp.leftMargin = Math.round(screenW * 0.008f);
+        dotLp.bottomMargin = Math.round(screenH * 0.016f);
+        dot.setLayoutParams(dotLp);
+        GradientDrawable dotBg = new GradientDrawable();
+        dotBg.setShape(GradientDrawable.OVAL);
+        dotBg.setColor(Skin.CINEMA_RED_BRIGHT);
+        dot.setBackground(dotBg);
+        dot.setFocusable(false);
+        titleRow.addView(dot);
+        LinearLayout.LayoutParams titleRowLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        titleRowLp.topMargin = Math.round(screenH * 0.012f);
+        titleRow.setLayoutParams(titleRowLp);
+        titles.addView(titleRow);
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Três streamings. Nada além disso.");
+        subtitle.setTextSize(13);
+        subtitle.setTextColor(withAlphaCinema(Skin.CINEMA_TEXT, 175));
+        subtitle.setTypeface(Skin.cinemaLightTypeface());
+        subtitle.setFocusable(false);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = Math.round(screenH * 0.014f);
+        subtitle.setLayoutParams(subLp);
+        titles.addView(subtitle);
+        cinemaTitleBlock = titles;
+        content.addView(titles);
+
+        // Views do showcase fora de cena (initShowcase nao roda aqui).
+        showcaseEyebrow = new TextView(this);
+        showcaseEyebrow.setVisibility(View.GONE);
+        content.addView(showcaseEyebrow);
+        showcaseTitle = new TextView(this);
+        showcaseTitle.setVisibility(View.GONE);
+        content.addView(showcaseTitle);
+        showcaseSummary = new TextView(this);
+        showcaseSummary.setVisibility(View.GONE);
+        content.addView(showcaseSummary);
+
+        // Carrossel centrado: posicoes fixas esquerda/centro/direita,
+        // o selecionado sempre no meio; os posteres animam entre elas.
+        cinemaPosterRow = new FrameLayout(this);
+        cinemaPosterRow.setFocusable(false);
+        cinemaPosterRow.setClipChildren(false);
+        cinemaPosterRow.setClipToPadding(false);
+        int posterH = Math.round(screenH * 0.481f);
+        FrameLayout.LayoutParams rowLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, posterH + Glass.dp(this, 44));
+        rowLp.topMargin = Math.round(screenH * 0.340f);
+        cinemaPosterRow.setLayoutParams(rowLp);
+        content.addView(cinemaPosterRow);
+
+        // Linha de luz fina sob os posteres ("chao" da sala).
+        View lightLine = new View(this);
+        lightLine.setBackground(new GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT,
+                new int[]{0x00C8102E, 0x99C8102E, 0x00C8102E}));
+        lightLine.setFocusable(false);
+        FrameLayout.LayoutParams lineLp = new FrameLayout.LayoutParams(
+                Math.round(screenW * 0.756f), Math.max(2, Glass.dp(this, 1)));
+        lineLp.gravity = Gravity.CENTER_HORIZONTAL;
+        lineLp.topMargin = Math.round(screenH * 0.884f);
+        lightLine.setLayoutParams(lineLp);
+        content.addView(lightLine);
+
+        // Hardware fora de cena (campos existem p/ o tick/aviso de temp).
+        View hw = buildHardwareStrip();
+        hw.setVisibility(View.GONE);
+        content.addView(hw);
+
+        TextView hintL = cinemaText("▲  MENU", 9,
+                withAlphaCinema(Skin.CINEMA_TEXT, 170), false, 0.30f);
+        FrameLayout.LayoutParams hintLLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLLp.gravity = Gravity.BOTTOM | Gravity.LEFT;
+        hintLLp.leftMargin = Math.round(screenW * 0.050f);
+        hintLLp.bottomMargin = Math.round(screenH * 0.038f);
+        hintL.setLayoutParams(hintLLp);
+        content.addView(hintL);
+
+        TextView hintR = cinemaText("OK  ABRIR", 9,
+                withAlphaCinema(Skin.CINEMA_TEXT, 140), false, 0.30f);
+        FrameLayout.LayoutParams hintRLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintRLp.gravity = Gravity.BOTTOM | Gravity.RIGHT;
+        hintRLp.rightMargin = Math.round(screenW * 0.050f);
+        hintRLp.bottomMargin = Math.round(screenH * 0.038f);
+        hintR.setLayoutParams(hintRLp);
+        content.addView(hintR);
+        return content;
+    }
+
+    private TextView cinemaText(String text, float sizeSp, int color,
+                                boolean bold, float tracking) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(sizeSp);
+        tv.setTextColor(color);
+        tv.setTypeface(Skin.bodyTypeface(bold));
+        if (tracking > 0) tv.setLetterSpacing(tracking);
+        tv.setIncludeFontPadding(false);
+        tv.setFocusable(false);
+        return tv;
+    }
+
+    private static int withAlphaCinema(int color, int alpha) {
+        return Skin.withAlpha(color, alpha);
+    }
+
     /** Home limpa: top bar, hardware, Favoritos e a dica do menu. */
     private View buildHomeScreen() {
+        if (Skin.isCinema()) return buildCinemaHome();
         LinearLayout content = new LinearLayout(this);
         content.setOrientation(LinearLayout.VERTICAL);
         content.setLayoutParams(new FrameLayout.LayoutParams(
@@ -535,6 +807,7 @@ public class MainActivity extends Activity {
         spacer.setFocusable(false);
         content.addView(spacer);
         content.addView(buildHardwareStrip());
+        content.addView(buildHomeRecentsSection());
         content.addView(buildFavoritesSection());
 
         TextView hint = new TextView(this);
@@ -553,6 +826,37 @@ public class MainActivity extends Activity {
         hint.setLayoutParams(hintLp);
         content.addView(hint);
         return content;
+    }
+
+    /** Fileira Recentes na home (Liquid Glass/Letreiro Neon). */
+    private View buildHomeRecentsSection() {
+        LinearLayout section = new LinearLayout(this);
+        section.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams sectionLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        sectionLp.topMargin = Glass.dp(this, 10);
+        section.setLayoutParams(sectionLp);
+        section.setFocusable(false);
+        section.setClipChildren(false);
+        section.addView(sectionTitle("Recentes"));
+        recentHomeScroll = new HorizontalScrollView(this);
+        recentHomeScroll.setHorizontalScrollBarEnabled(false);
+        recentHomeScroll.setFocusable(false);
+        recentHomeScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Math.round(cardH * 0.82f) + Glass.dp(this, 24)));
+        recentHomeScroll.setClipToPadding(false);
+        recentHomeScroll.setClipChildren(false);
+        recentHomeRow = new LinearLayout(this);
+        recentHomeRow.setOrientation(LinearLayout.HORIZONTAL);
+        recentHomeRow.setFocusable(false);
+        recentHomeRow.setClipChildren(false);
+        recentHomeRow.setPadding(Glass.dp(this, 20), Glass.dp(this, 10),
+                Glass.dp(this, 20), Glass.dp(this, 10));
+        recentHomeScroll.addView(recentHomeRow);
+        section.addView(recentHomeScroll);
+        recentHomeSection = section;
+        return section;
     }
 
     private View buildFavoritesSection() {
@@ -596,10 +900,10 @@ public class MainActivity extends Activity {
     private TextView sectionTitle(String text) {
         TextView tv = new TextView(this);
         tv.setText(Skin.display(text));
-        tv.setTextSize(Skin.isNeon() ? 21 : 18);
+        tv.setTextSize((Skin.isNeon() || Skin.isCinema()) ? 21 : 18);
         tv.setTextColor(Skin.textPrimary());
         tv.setTypeface(Skin.titleTypeface());
-        if (Skin.isNeon()) tv.setLetterSpacing(0.18f);
+        if (Skin.isNeon() || Skin.isCinema()) tv.setLetterSpacing(0.18f);
         tv.setIncludeFontPadding(false);
         tv.setFocusable(false);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -646,10 +950,10 @@ public class MainActivity extends Activity {
 
         TextView title = new TextView(this);
         title.setText(Skin.display(screen == SCREEN_APPS ? "Apps" : "Recentes"));
-        title.setTextSize(Skin.isNeon() ? 40 : 34);
+        title.setTextSize((Skin.isNeon() || Skin.isCinema()) ? 40 : 34);
         title.setTextColor(Skin.textPrimary());
         title.setTypeface(Skin.titleTypeface());
-        if (Skin.isNeon()) title.setLetterSpacing(0.14f);
+        if (Skin.isNeon() || Skin.isCinema()) title.setLetterSpacing(0.14f);
         title.setFocusable(false);
         titles.addView(title);
 
@@ -663,7 +967,7 @@ public class MainActivity extends Activity {
         else recentsSubtitle = subtitle;
 
         TextView hint = new TextView(this);
-        hint.setText(Skin.isNeon()
+        hint.setText((Skin.isNeon() || Skin.isCinema())
                 ? "◀ MENU  ·  VOLTAR = INÍCIO  ·  SEGURE OK = OPÇÕES"
                 : "◀ Menu  ·  VOLTAR volta ao Início  ·  Segure OK p/ opções");
         hint.setTextSize(13);
@@ -829,10 +1133,11 @@ public class MainActivity extends Activity {
 
     private TextView addHwLabel(LinearLayout parent, String text) {
         TextView tv = new TextView(this);
-        tv.setText(Skin.isNeon() ? text.toUpperCase(Locale.ROOT) : text);
+        tv.setText((Skin.isNeon() || Skin.isCinema()) ? text.toUpperCase(Locale.ROOT) : text);
         tv.setTextSize(14);
-        tv.setTextColor(Skin.isNeon() ? Skin.withAlpha(Skin.NEON_CYAN, 200)
-                : 0xCCFFFFFF);
+        tv.setTextColor(Skin.isCinema() ? Skin.withAlpha(Skin.CINEMA_RED_BRIGHT, 200)
+                : Skin.isCinema() ? Skin.withAlpha(Skin.CINEMA_RED_BRIGHT, 200)
+                    : Skin.isNeon() ? Skin.withAlpha(Skin.NEON_CYAN, 200) : 0xCCFFFFFF);
         tv.setTypeface(Skin.monoTypeface(false));
         tv.setFocusable(false);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -850,7 +1155,8 @@ public class MainActivity extends Activity {
         TextView handle = new TextView(this);
         handle.setText("◀");
         handle.setTextSize(16);
-        handle.setTextColor(Skin.isNeon() ? Skin.NEON_AMBER : 0xCCFFFFFF);
+        handle.setTextColor(Skin.isCinema() ? Skin.CINEMA_RED_BRIGHT
+                : Skin.isNeon() ? Skin.NEON_AMBER : 0xCCFFFFFF);
         handle.setGravity(Gravity.CENTER);
         handle.setFocusable(false);
         handle.setBackground(Skin.panel(this, 12, false));
@@ -880,7 +1186,8 @@ public class MainActivity extends Activity {
 
         // Veu leve sobre o resto da tela (o menu e o foco, nao um modal pesado).
         View veil = new View(this);
-        veil.setBackgroundColor(Skin.isNeon() ? 0x59070510 : 0x40050710);
+        veil.setBackgroundColor(Skin.isCinema() ? 0x66050000
+                : Skin.isNeon() ? 0x59070510 : 0x40050710);
         veil.setFocusable(false);
         veil.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
@@ -888,7 +1195,7 @@ public class MainActivity extends Activity {
 
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(Skin.marqueePanel(this, Skin.isNeon() ? 10 : 28));
+        panel.setBackground(Skin.marqueePanel(this, (Skin.isNeon() || Skin.isCinema()) ? 10 : 28));
         int panelW = sidePanelW;
         FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
                 panelW, ViewGroup.LayoutParams.MATCH_PARENT);
@@ -897,28 +1204,29 @@ public class MainActivity extends Activity {
         panelLp.topMargin = Glass.dp(this, 18);
         panelLp.bottomMargin = Glass.dp(this, 18);
         panel.setLayoutParams(panelLp);
-        panel.setPadding(Glass.dp(this, 22), Glass.dp(this, Skin.isNeon() ? 30 : 24),
+        panel.setPadding(Glass.dp(this, 22), Glass.dp(this, (Skin.isNeon() || Skin.isCinema()) ? 30 : 24),
                 Glass.dp(this, 22), Glass.dp(this, 20));
         panel.setClipChildren(false);
         overlay.addView(panel);
         overlay.setTag(panel);
 
         TextView brand = new TextView(this);
-        brand.setText(Skin.isNeon() ? "LIL TV" : "Lil TV");
-        brand.setTextSize(Skin.isNeon() ? 38 : 30);
-        brand.setTextColor(Skin.isNeon() ? Skin.NEON_AMBER : Color.WHITE);
+        brand.setText((Skin.isNeon() || Skin.isCinema()) ? "LIL TV" : "Lil TV");
+        brand.setTextSize((Skin.isNeon() || Skin.isCinema()) ? 38 : 30);
+        brand.setTextColor(Skin.isCinema() ? Skin.CINEMA_TEXT
+                : Skin.isNeon() ? Skin.NEON_AMBER : Color.WHITE);
         brand.setTypeface(Skin.titleTypeface());
-        if (Skin.isNeon()) brand.setLetterSpacing(0.2f);
+        if (Skin.isNeon() || Skin.isCinema()) brand.setLetterSpacing(0.2f);
         brand.setFocusable(false);
         panel.addView(brand);
 
         TextView brandSub = new TextView(this);
-        brandSub.setText(Skin.isNeon()
-                ? "★ CINEMA EM CASA ★" : "Skin: " + Skin.name());
+        brandSub.setText(Skin.isCinema() ? "Skin: Cinema"
+                : Skin.isNeon() ? "★ CINEMA EM CASA ★" : "Skin: " + Skin.name());
         brandSub.setTextSize(13);
         brandSub.setTextColor(Skin.textSecondary());
         brandSub.setTypeface(Skin.monoTypeface(false));
-        if (Skin.isNeon()) brandSub.setLetterSpacing(0.18f);
+        if (Skin.isNeon() || Skin.isCinema()) brandSub.setLetterSpacing(0.18f);
         brandSub.setFocusable(false);
         brandSub.setPadding(0, Glass.dp(this, 2), 0, Glass.dp(this, 20));
         panel.addView(brandSub);
@@ -955,7 +1263,7 @@ public class MainActivity extends Activity {
         panel.addView(spacer);
 
         TextView foot = new TextView(this);
-        foot.setText(Skin.isNeon()
+        foot.setText((Skin.isNeon() || Skin.isCinema())
                 ? "▶ OU VOLTAR FECHA" : "▶ ou VOLTAR fecha o menu");
         foot.setTextSize(12);
         foot.setTextColor(Skin.textSecondary());
@@ -975,22 +1283,23 @@ public class MainActivity extends Activity {
         item.setTag(action);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
-                Math.max(Glass.dp(this, 40), Math.round(screenH * 0.072f)));
+                Math.max(Glass.dp(this, 40), Math.round(screenH * 0.066f)));
         lp.bottomMargin = Glass.dp(this, 4);
         item.setLayoutParams(lp);
         item.setPadding(Glass.dp(this, 16), 0, Glass.dp(this, 16), 0);
 
         final TextView marker = new TextView(this);
-        marker.setText(Skin.isNeon() ? "  " : "");
+        marker.setText((Skin.isNeon() || Skin.isCinema()) ? "  " : "");
         marker.setTextSize(16);
-        marker.setTextColor(Skin.NEON_MAGENTA);
+        marker.setTextColor(Skin.isCinema() ? Skin.CINEMA_RED_BRIGHT : Skin.NEON_MAGENTA);
         marker.setTypeface(Skin.monoTypeface(true));
         marker.setFocusable(false);
         item.addView(marker);
 
         final ImageView icon = new ImageView(this);
         icon.setImageResource(iconRes);
-        icon.setColorFilter(Skin.isNeon() ? Skin.NEON_CYAN : Color.WHITE);
+        icon.setColorFilter(Skin.isCinema() ? withAlphaCinema(Skin.CINEMA_TEXT, 210)
+                : Skin.isNeon() ? Skin.NEON_CYAN : Color.WHITE);
         icon.setFocusable(false);
         LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(
                 Glass.dp(this, 26), Glass.dp(this, 26));
@@ -1000,10 +1309,10 @@ public class MainActivity extends Activity {
 
         final TextView text = new TextView(this);
         text.setText(Skin.display(label));
-        text.setTextSize(Skin.isNeon() ? 18 : 19);
+        text.setTextSize((Skin.isNeon() || Skin.isCinema()) ? 18 : 19);
         text.setTextColor(Skin.textPrimary());
         text.setTypeface(Skin.bodyTypeface(true));
-        if (Skin.isNeon()) text.setLetterSpacing(0.02f);
+        if (Skin.isNeon() || Skin.isCinema()) text.setLetterSpacing(0.02f);
         text.setSingleLine(true);
         text.setFocusable(false);
         item.addView(text);
@@ -1012,14 +1321,18 @@ public class MainActivity extends Activity {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
                 v.setBackground(hasFocus
-                        ? Skin.panel(MainActivity.this, Skin.isNeon() ? 8 : 16, true)
+                        ? Skin.panel(MainActivity.this, (Skin.isNeon() || Skin.isCinema()) ? 8 : 16, true)
                         : null);
                 v.setElevation(hasFocus ? Glass.dp(MainActivity.this, 8) : 0);
-                marker.setText(Skin.isNeon() ? (hasFocus ? "▶ " : "  ") : "");
-                text.setTextColor(hasFocus && Skin.isNeon()
+                marker.setText((Skin.isNeon() || Skin.isCinema()) ? (hasFocus ? "▶ " : "  ") : "");
+                text.setTextColor(hasFocus && Skin.isCinema() ? Color.WHITE
+                        : hasFocus && Skin.isNeon()
                         ? Skin.NEON_AMBER : Skin.textPrimary());
-                icon.setColorFilter(hasFocus && Skin.isNeon()
+                icon.setColorFilter(hasFocus && Skin.isCinema()
+                        ? Skin.CINEMA_RED_BRIGHT
+                        : hasFocus && Skin.isNeon()
                         ? Skin.NEON_MAGENTA
+                        : Skin.isCinema() ? withAlphaCinema(Skin.CINEMA_TEXT, 210)
                         : Skin.isNeon() ? Skin.NEON_CYAN : Color.WHITE);
             }
         });
@@ -1139,12 +1452,18 @@ public class MainActivity extends Activity {
 
     private List<View> viewsOf(int screen) {
         return screen == SCREEN_APPS ? appsViews
-                : screen == SCREEN_RECENTS ? recentsViews : favViews;
+                : screen == SCREEN_RECENTS ? recentsViews
+                : screen == ROW_HOME_RECENTS ? homeRecentViews : favViews;
     }
 
     private View firstViewOf(int screen) {
         List<View> views = viewsOf(screen);
-        return views.isEmpty() ? null : views.get(0);
+        if (views.isEmpty()) return null;
+        // Home Cinema: foco inicial no poster central (Crunchyroll).
+        if (screen == SCREEN_HOME && Skin.isCinema() && views.size() > 1) {
+            return views.get(1);
+        }
+        return views.get(0);
     }
 
     private void focusFirstOf(int screen) {
@@ -1164,7 +1483,10 @@ public class MainActivity extends Activity {
     private void buildRows() {
         rebuilding = true;
         allApps = queryLeanbackApps();
-        favRow.removeAllViews();
+        if (favRow != null) favRow.removeAllViews();
+        if (recentHomeRow != null) recentHomeRow.removeAllViews();
+        homeRecentViews.clear();
+        if (cinemaPosterRow != null) cinemaPosterRow.removeAllViews();
         appsGrid.removeAllViews();
         recentsGrid.removeAllViews();
         favViews.clear();
@@ -1172,30 +1494,62 @@ public class MainActivity extends Activity {
         recentsViews.clear();
         leftEdgeViews.clear();
 
-        Set<String> favPkgs = getFavorites();
-        for (AppEntry e : allApps) {
-            if (!favPkgs.contains(e.pkg)) continue;
-            View card = makeCard(e, SCREEN_HOME, null);
-            favRow.addView(card);
-            favViews.add(card);
+        if (Skin.isCinema()) {
+            // Home Cinema: somente os tres cartazes de streaming.
+            for (int i = 0; i < CINEMA_STREAMING.length; i++) {
+                String[] s = CINEMA_STREAMING[i];
+                AppEntry found = null;
+                for (AppEntry e : allApps) {
+                    if (s[0].equals(e.pkg)) {
+                        found = e;
+                        break;
+                    }
+                }
+                View poster = makeCinemaPoster(found, s[0], s[1], s[2], i);
+                cinemaPosterRow.addView(poster);
+                favViews.add(poster);
+            }
+            if (!favViews.isEmpty()) leftEdgeViews.add(favViews.get(0));
+        } else {
+            Set<String> favPkgs = getFavorites();
+            for (AppEntry e : allApps) {
+                if (!favPkgs.contains(e.pkg)) continue;
+                View card = makeCard(e, SCREEN_HOME, null);
+                favRow.addView(card);
+                favViews.add(card);
+            }
+            View addTile = makeAddTile();
+            favRow.addView(addTile);
+            favViews.add(addTile);
+            if (!favViews.isEmpty()) leftEdgeViews.add(favViews.get(0));
+            // Recentes na home (fora da Cinema): ultimos apps usados.
+            List<AppEntry> homeRecents = recentApps();
+            if (recentHomeSection != null) {
+                recentHomeSection.setVisibility(
+                        homeRecents.isEmpty() ? View.GONE : View.VISIBLE);
+            }
+            for (int i = 0; i < homeRecents.size() && i < 8; i++) {
+                View card = makeCard(homeRecents.get(i), ROW_HOME_RECENTS, null);
+                recentHomeRow.addView(card);
+                homeRecentViews.add(card);
+            }
+            if (!homeRecentViews.isEmpty()) {
+                leftEdgeViews.add(homeRecentViews.get(0));
+            }
         }
-        View addTile = makeAddTile();
-        favRow.addView(addTile);
-        favViews.add(addTile);
-        if (!favViews.isEmpty()) leftEdgeViews.add(favViews.get(0));
 
         fillGrid(appsGrid, allApps, SCREEN_APPS, appsViews);
         List<AppEntry> recents = recentApps();
         fillGrid(recentsGrid, recents, SCREEN_RECENTS, recentsViews);
         if (appsSubtitle != null) {
-            appsSubtitle.setText(Skin.isNeon()
+            appsSubtitle.setText((Skin.isNeon() || Skin.isCinema())
                     ? allApps.size() + " APPS INSTALADOS"
                     : allApps.size() + " apps instalados");
         }
         if (recentsSubtitle != null) {
             recentsSubtitle.setText(recents.isEmpty()
                     ? "Nada por aqui ainda — abra um app e ele aparece nesta tela"
-                    : Skin.isNeon() ? "USADOS POR ÚLTIMO"
+                    : (Skin.isNeon() || Skin.isCinema()) ? "USADOS POR ÚLTIMO"
                             : "Apps usados por último");
         }
         wireFocus();
@@ -1258,6 +1612,335 @@ public class MainActivity extends Activity {
         }
     }
 
+    /**
+     * Poster de streaming da skin Cinema ("Posteres"): painel vertical
+     * alto com wash escuro da marca, numero 01/02/03, "STREAMING",
+     * icone ORIGINAL grande arredondado, nome, microdescricao e filete
+     * vermelho no foco. Animacao de foco (pedido do Roberth): quem
+     * recebe foco cresce/eleva com overshoot leve, quem perde recua e
+     * escurece, glow/filete/icone animam junto e o conjunto faz um
+     * parallax discreto. So scale/alpha/translation — leve no H713;
+     * cancel() antes de animar evita acumulo em navegacao rapida.
+     */
+    private View makeCinemaPoster(final AppEntry entry, final String pkg,
+                                  final String name, final String desc,
+                                  final int index) {
+        final boolean installed = entry != null;
+        final int brand = AppIcons.brandColor(pkg, name,
+                installed ? entry.icon : null);
+        final FrameLayout poster = new FrameLayout(this);
+        int w = Math.round(screenW * 0.208f);
+        int h = Math.round(screenH * 0.481f);
+        int[] slot = cinemaSlot(index, cinemaFocusIndex);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(slot[2], slot[3]);
+        lp.leftMargin = slot[0];
+        lp.topMargin = slot[1];
+        poster.setLayoutParams(lp);
+        poster.setId(View.generateViewId());
+        poster.setFocusable(true);
+        poster.setFocusableInTouchMode(true);
+        poster.setBackground(Skin.cinemaPoster(this, false, installed, brand));
+        poster.setClipChildren(false);
+        poster.setClipToPadding(false);
+        poster.setCameraDistance(screenW * 2.2f);
+
+        int pad = Math.round(w * 0.09f);
+        TextView number = cinemaText("0" + (index + 1), 9,
+                withAlphaCinema(Skin.CINEMA_TEXT, 150), false, 0.18f);
+        FrameLayout.LayoutParams numLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        numLp.leftMargin = pad;
+        numLp.topMargin = Math.round(h * 0.055f);
+        number.setLayoutParams(numLp);
+        poster.addView(number);
+
+        TextView tag = cinemaText("STREAMING", 7,
+                withAlphaCinema(Skin.CINEMA_TEXT, 130), false, 0.34f);
+        FrameLayout.LayoutParams tagLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        tagLp.gravity = Gravity.TOP | Gravity.RIGHT;
+        tagLp.rightMargin = pad;
+        tagLp.topMargin = Math.round(h * 0.058f);
+        tag.setLayoutParams(tagLp);
+        poster.addView(tag);
+
+        int tileSize = Math.round(w * 0.46f);
+        final ImageView icon = new ImageView(this);
+        icon.setImageDrawable(AppIcons.tile(this, pkg, name,
+                installed ? entry.icon : null, tileSize));
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        icon.setFocusable(false);
+        FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(tileSize, tileSize);
+        iconLp.gravity = Gravity.CENTER_HORIZONTAL | Gravity.TOP;
+        iconLp.topMargin = Math.round(h * 0.185f);
+        icon.setLayoutParams(iconLp);
+        poster.addView(icon);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setFocusable(false);
+        texts.setClipChildren(false);
+        FrameLayout.LayoutParams textsLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        textsLp.gravity = Gravity.BOTTOM | Gravity.START;
+        textsLp.leftMargin = pad;
+        textsLp.rightMargin = pad;
+        textsLp.bottomMargin = Math.round(h * 0.075f);
+        texts.setLayoutParams(textsLp);
+        poster.addView(texts);
+
+        final TextView label = new TextView(this);
+        label.setText(name);
+        label.setTextSize(19);
+        label.setTextColor(installed ? 0xFFF7F2EC
+                : withAlphaCinema(Skin.CINEMA_MUTED, 150));
+        label.setTypeface(Skin.bodyTypeface(true));
+        label.setSingleLine(true);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        label.setIncludeFontPadding(false);
+        label.setFocusable(false);
+        texts.addView(label);
+
+        TextView sub = new TextView(this);
+        sub.setText(installed ? desc : "Não instalado");
+        sub.setTextSize(10);
+        sub.setTextColor(withAlphaCinema(Skin.CINEMA_TEXT, 165));
+        sub.setTypeface(Skin.cinemaLightTypeface());
+        sub.setSingleLine(true);
+        sub.setEllipsize(TextUtils.TruncateAt.END);
+        sub.setFocusable(false);
+        LinearLayout.LayoutParams subLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        subLp.topMargin = Math.round(h * 0.014f);
+        sub.setLayoutParams(subLp);
+        texts.addView(sub);
+
+        // Filete vermelho sob a descricao: nasce com o foco (scaleX).
+        final View filete = new View(this);
+        filete.setBackgroundColor(Skin.CINEMA_RED_BRIGHT);
+        filete.setFocusable(false);
+        LinearLayout.LayoutParams fileteLp = new LinearLayout.LayoutParams(
+                Math.round(w * 0.14f), Math.max(2, Glass.dp(this, 2)));
+        fileteLp.topMargin = Math.round(h * 0.026f);
+        filete.setLayoutParams(fileteLp);
+        filete.setPivotX(0f);
+        texts.addView(filete);
+
+        // Estado inicial sem animacao, ja no slot do carrossel.
+        applyCinemaPosterState(poster, icon, filete, number,
+                index == cinemaFocusIndex, installed, brand, false,
+                index, false, 0);
+
+        cinemaHolders.put(poster, new Object[]{icon, filete, number,
+                installed, brand});
+        poster.setTag(entry);
+        poster.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                if (!hasFocus) return; // quem anima e a transicao central
+                int dir = index - cinemaFocusIndex;
+                if (dir == 2) dir = -1;
+                if (dir == -2) dir = 1;
+                if (dir != 0) {
+                    transitionCinemaTo(index, dir);
+                } else {
+                    // Primeiro foco: garante todos nos slots certos.
+                    transitionCinemaTo(index, 0);
+                }
+                if (focusRestored && !rebuilding) {
+                    lastFocusRow = SCREEN_HOME;
+                    lastFocusIndex = index;
+                    lastFocusPkg = pkg;
+                }
+            }
+        });
+        poster.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                if (installed) {
+                    launchApp(pkg);
+                } else {
+                    Toast.makeText(MainActivity.this,
+                            name + " não está instalado neste aparelho",
+                            Toast.LENGTH_SHORT).show();
+                }
+            }
+        });
+        if (installed) {
+            poster.setOnLongClickListener(new View.OnLongClickListener() {
+                @Override
+                public boolean onLongClick(View v) {
+                    showAppMenu(entry, v);
+                    return true;
+                }
+            });
+        }
+        return poster;
+    }
+
+    /**
+     * Slot do carrossel Cinema: {left, top, largura, altura} relativos
+     * ao container. O selecionado fica sempre no centro, maior; os
+     * vizinhos nas laterais, menores. top relativo ao container.
+     */
+    private int[] cinemaSlot(int index, int selected) {
+        int baseW = Math.round(screenW * 0.208f);
+        int baseH = Math.round(screenH * 0.481f);
+        int gapPx = Math.round(screenW * 0.025f);
+        boolean center = index == selected;
+        int w = Math.round(baseW * (center ? 1.07f : 0.94f));
+        int h = Math.round(baseH * (center ? 1.07f : 0.94f));
+        int centerW = Math.round(baseW * 1.07f);
+        int sideW = Math.round(baseW * 0.94f);
+        int cx = screenW / 2;
+        int slotCenterX = center ? cx
+                : index == (selected + 1) % 3
+                ? cx + centerW / 2 + gapPx + sideW / 2
+                : cx - centerW / 2 - gapPx - sideW / 2;
+        int top = center ? Math.round(screenH * 0.006f)
+                : Math.round(screenH * 0.030f);
+        return new int[]{slotCenterX - w / 2, top, w, h};
+    }
+
+    /**
+     * Transicao do carrossel: todos os posteres deslizam para os novos
+     * slots com easing; o que entra no centro cresce/ganha glow, o que
+     * sai recua para a lateral. O poster que da a volta (loop) some de
+     * um lado e reaparece do outro com fade, sem atravessar o centro.
+     */
+    private void transitionCinemaTo(int selected, int dir) {
+        cinemaFocusIndex = selected;
+        for (int i = 0; i < favViews.size(); i++) {
+            View v = favViews.get(i);
+            Object[] hd = cinemaHolders.get(v);
+            if (hd == null) continue;
+            boolean center = i == selected;
+            // Wrap: estava numa lateral e vai para a outra (loop).
+            boolean wrap = dir != 0 && !center
+                    && ((dir > 0 && i == (selected + 1) % 3)
+                    || (dir < 0 && i == (selected + 2) % 3));
+            applyCinemaPosterState((FrameLayout) v, (ImageView) hd[0],
+                    (View) hd[1], (TextView) hd[2], center,
+                    (Boolean) hd[3], (Integer) hd[4], true, i, wrap, dir);
+        }
+        if (cinemaTitleBlock != null && dir != 0) {
+            cinemaTitleBlock.animate().cancel();
+            cinemaTitleBlock.setTranslationX(dir * Glass.dp(this, 5));
+            cinemaTitleBlock.animate().translationX(0)
+                    .setDuration(420)
+                    .setInterpolator(new DecelerateInterpolator(1.6f))
+                    .start();
+        }
+    }
+
+    /**
+     * Estado visual do poster no slot, com ou sem animacao. Anima
+     * posicao/tamanho reais (LayoutParams) + alpha/rotationY: scale de
+     * View sozinho nao aparecia neste aparelho (historico v1.0.10).
+     */
+    private void applyCinemaPosterState(final FrameLayout poster,
+                                        final ImageView icon,
+                                        final View filete,
+                                        final TextView number,
+                                        final boolean focused,
+                                        boolean installed,
+                                        int brand, boolean animate) {
+        int index = favViews.indexOf(poster);
+        applyCinemaPosterState(poster, icon, filete, number, focused,
+                installed, brand, animate, Math.max(0, index), false, 0);
+    }
+
+    private void applyCinemaPosterState(final FrameLayout poster,
+                                        final ImageView icon,
+                                        final View filete,
+                                        final TextView number,
+                                        final boolean focused,
+                                        boolean installed,
+                                        int brand, boolean animate,
+                                        int index, final boolean wrap,
+                                        int dir) {
+        poster.setBackground(Skin.cinemaPoster(this, focused, installed, brand));
+        number.setTextColor(focused ? Skin.CINEMA_RED_BRIGHT
+                : withAlphaCinema(Skin.CINEMA_TEXT, 150));
+        int[] slot = cinemaSlot(index, cinemaFocusIndex);
+        final int targetLeft = slot[0];
+        final int targetTop = slot[1];
+        final int targetW = slot[2];
+        final int targetH = slot[3];
+        final float targetAlpha = !installed ? (focused ? 0.9f : 0.5f)
+                : focused ? 1f : 0.58f;
+        final float targetIcon = focused ? 1.08f : 1f;
+        poster.setElevation(focused ? Glass.dp(this, 20) : Glass.dp(this, 2));
+        final FrameLayout.LayoutParams lp =
+                (FrameLayout.LayoutParams) poster.getLayoutParams();
+        if (!animate) {
+            lp.leftMargin = targetLeft;
+            lp.topMargin = targetTop;
+            lp.width = targetW;
+            lp.height = targetH;
+            poster.setLayoutParams(lp);
+            poster.setAlpha(targetAlpha);
+            poster.setTranslationY(0f);
+            poster.setRotationY(0f);
+            icon.setScaleX(targetIcon);
+            icon.setScaleY(targetIcon);
+            filete.setAlpha(focused ? 1f : 0f);
+            filete.setScaleX(focused ? 1f : 0.25f);
+            return;
+        }
+        ValueAnimator old = cinemaAnimators.get(poster);
+        if (old != null) old.cancel();
+        final int startLeft = lp.leftMargin;
+        final int startTop = lp.topMargin;
+        final int startW = lp.width;
+        final int startH = lp.height;
+        final float startAlpha = poster.getAlpha();
+        final float startIcon = icon.getScaleX();
+        final float startFileteA = filete.getAlpha();
+        final float startFileteS = filete.getScaleX();
+        final float targetFileteA = focused ? 1f : 0f;
+        final float targetFileteS = focused ? 1f : 0.25f;
+        final float tilt = focused ? (dir > 0 ? -9f : dir < 0 ? 9f : 0f) : 0f;
+        ValueAnimator anim = ValueAnimator.ofFloat(0f, 1f);
+        anim.setDuration(460);
+        anim.setInterpolator(new DecelerateInterpolator(1.8f));
+        anim.addUpdateListener(new ValueAnimator.AnimatorUpdateListener() {
+            @Override
+            public void onAnimationUpdate(ValueAnimator a) {
+                float f = (Float) a.getAnimatedValue();
+                if (wrap) {
+                    // Some de um lado, reaparece do outro (loop infinito).
+                    if (f < 0.5f) {
+                        lp.leftMargin = startLeft;
+                        poster.setAlpha(startAlpha * (1f - f * 2f));
+                    } else {
+                        lp.leftMargin = targetLeft;
+                        poster.setAlpha(targetAlpha * (f * 2f - 1f));
+                    }
+                } else {
+                    lp.leftMargin = Math.round(
+                            startLeft + (targetLeft - startLeft) * f);
+                    poster.setAlpha(startAlpha
+                            + (targetAlpha - startAlpha) * f);
+                }
+                lp.topMargin = Math.round(startTop + (targetTop - startTop) * f);
+                lp.width = Math.round(startW + (targetW - startW) * f);
+                lp.height = Math.round(startH + (targetH - startH) * f);
+                poster.setLayoutParams(lp);
+                poster.setRotationY(tilt * (1f - f));
+                float ic = startIcon + (targetIcon - startIcon) * f;
+                icon.setScaleX(ic);
+                icon.setScaleY(ic);
+                filete.setAlpha(startFileteA
+                        + (targetFileteA - startFileteA) * f);
+                filete.setScaleX(startFileteS
+                        + (targetFileteS - startFileteS) * f);
+            }
+        });
+        cinemaAnimators.put(poster, anim);
+        anim.start();
+    }
+
     private View makeAddTile() {
         FrameLayout tile = new FrameLayout(this);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(cardW, cardH);
@@ -1271,7 +1954,8 @@ public class MainActivity extends Activity {
         TextView plus = new TextView(this);
         plus.setText("+");
         plus.setTextSize(48);
-        plus.setTextColor(Skin.isNeon() ? Skin.NEON_AMBER : Color.WHITE);
+        plus.setTextColor(Skin.isCinema() ? Skin.CINEMA_RED_BRIGHT
+                : Skin.isNeon() ? Skin.NEON_AMBER : Color.WHITE);
         plus.setTypeface(Skin.titleTypeface());
         plus.setGravity(Gravity.CENTER);
         plus.setFocusable(false);
@@ -1313,8 +1997,11 @@ public class MainActivity extends Activity {
      */
     private View makeCard(final AppEntry entry, final int screen, String subtitle) {
         final FrameLayout card = new FrameLayout(this);
-        int w = screen == SCREEN_HOME ? cardW : gridCardW;
-        int h = screen == SCREEN_HOME ? cardH : gridCardH;
+        int w = (screen == SCREEN_HOME || screen == ROW_HOME_RECENTS)
+                ? cardW : gridCardW;
+        int h = screen == SCREEN_HOME ? cardH
+                : screen == ROW_HOME_RECENTS ? Math.round(cardH * 0.82f)
+                : gridCardH;
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(w, h);
         lp.rightMargin = gap;
         card.setLayoutParams(lp);
@@ -1343,7 +2030,7 @@ public class MainActivity extends Activity {
         icon.setLayoutParams(iconLp);
         card.addView(icon);
 
-        if (!Skin.isNeon()) {
+        if (!Skin.isNeon() && !Skin.isCinema()) {
             View labelScrim = new View(this);
             labelScrim.setBackground(Glass.labelScrim());
             FrameLayout.LayoutParams scrimLp = new FrameLayout.LayoutParams(
@@ -1361,16 +2048,17 @@ public class MainActivity extends Activity {
         textsLp.gravity = Gravity.BOTTOM | Gravity.START;
         textsLp.leftMargin = Glass.dp(this, 12);
         textsLp.rightMargin = Glass.dp(this, 8);
-        textsLp.bottomMargin = Glass.dp(this, Skin.isNeon() ? 10 : 7);
+        textsLp.bottomMargin = Glass.dp(this, (Skin.isNeon() || Skin.isCinema()) ? 10 : 7);
         texts.setLayoutParams(textsLp);
         card.addView(texts);
 
         TextView label = new TextView(this);
         label.setText(Skin.display(entry.label));
-        label.setTextSize(Skin.isNeon() ? 15 : 13);
-        label.setTextColor(Skin.isNeon() ? Skin.NEON_TEXT : 0xD9FFFFFF);
-        label.setTypeface(Skin.bodyTypeface(Skin.isNeon()));
-        if (Skin.isNeon()) label.setLetterSpacing(0.06f);
+        label.setTextSize((Skin.isNeon() || Skin.isCinema()) ? 15 : 13);
+        label.setTextColor(Skin.isCinema() ? Skin.CINEMA_TEXT
+                : Skin.isNeon() ? Skin.NEON_TEXT : 0xD9FFFFFF);
+        label.setTypeface(Skin.bodyTypeface(Skin.isNeon() || Skin.isCinema()));
+        if (Skin.isNeon() || Skin.isCinema()) label.setLetterSpacing(0.06f);
         label.setSingleLine(true);
         label.setEllipsize(TextUtils.TruncateAt.END);
         label.setFocusable(false);
@@ -1378,9 +2066,11 @@ public class MainActivity extends Activity {
 
         if (subtitle != null) {
             TextView sub = new TextView(this);
-            sub.setText(Skin.isNeon() ? subtitle.toUpperCase(Locale.ROOT) : subtitle);
+            sub.setText((Skin.isNeon() || Skin.isCinema()) ? subtitle.toUpperCase(Locale.ROOT) : subtitle);
             sub.setTextSize(11);
-            sub.setTextColor(Skin.isNeon() ? Skin.withAlpha(Skin.NEON_CYAN, 210)
+            sub.setTextColor(Skin.isCinema()
+                    ? Skin.withAlpha(Skin.CINEMA_RED_BRIGHT, 220)
+                    : Skin.isNeon() ? Skin.withAlpha(Skin.NEON_CYAN, 210)
                     : 0x99FFFFFF);
             sub.setTypeface(Skin.monoTypeface(false));
             sub.setSingleLine(true);
@@ -1432,26 +2122,29 @@ public class MainActivity extends Activity {
                         lastFocusIndex = Math.max(0, viewsOf(screen).indexOf(v));
                         lastFocusPkg = entry != null ? entry.pkg : null;
                     }
-                    if (screen == SCREEN_HOME) revealInRow(v);
-                    else revealInGrid(screen, v);
+                    if (screen == SCREEN_HOME) revealInRow(favScroll, v);
+                    else if (screen == ROW_HOME_RECENTS) {
+                        revealInRow(recentHomeScroll, v);
+                    } else revealInGrid(screen, v);
                 }
             }
         };
     }
 
-    private void revealInRow(final View v) {
-        favScroll.post(new Runnable() {
+    private void revealInRow(final HorizontalScrollView scroll, final View v) {
+        if (scroll == null) return; // home Cinema: posteres fixos, sem rolagem
+        scroll.post(new Runnable() {
             @Override
             public void run() {
                 int margin = Glass.dp(MainActivity.this, 20);
                 int left = v.getLeft() - margin;
                 int right = v.getRight() + margin;
-                int sx = favScroll.getScrollX();
-                int vw = favScroll.getWidth();
+                int sx = scroll.getScrollX();
+                int vw = scroll.getWidth();
                 if (left < sx) {
-                    favScroll.smoothScrollTo(Math.max(0, left), 0);
+                    scroll.smoothScrollTo(Math.max(0, left), 0);
                 } else if (right > sx + vw) {
-                    favScroll.smoothScrollTo(right - vw, 0);
+                    scroll.smoothScrollTo(right - vw, 0);
                 }
             }
         });
@@ -1481,13 +2174,39 @@ public class MainActivity extends Activity {
 
     /** Fiacao explicita: fileira de favoritos e grades de 6 colunas. */
     private void wireFocus() {
+        boolean cinemaHome = Skin.isCinema();
         for (int i = 0; i < favViews.size(); i++) {
             View v = favViews.get(i);
-            v.setNextFocusUpId(v.getId());
+            // Cima: fileira Recentes da home (outras skins), mesma coluna.
+            if (!cinemaHome && !homeRecentViews.isEmpty()) {
+                v.setNextFocusUpId(homeRecentViews.get(
+                        Math.min(i, homeRecentViews.size() - 1)).getId());
+            } else {
+                v.setNextFocusUpId(v.getId());
+            }
             v.setNextFocusDownId(v.getId());
-            v.setNextFocusLeftId(i == 0 ? v.getId() : favViews.get(i - 1).getId());
-            v.setNextFocusRightId(i == favViews.size() - 1 ? v.getId()
-                    : favViews.get(i + 1).getId());
+            if (cinemaHome && favViews.size() > 1) {
+                // Loop infinito nos dois sentidos entre os posteres.
+                v.setNextFocusLeftId(favViews.get(
+                        (i - 1 + favViews.size()) % favViews.size()).getId());
+                v.setNextFocusRightId(favViews.get(
+                        (i + 1) % favViews.size()).getId());
+            } else {
+                v.setNextFocusLeftId(i == 0 ? v.getId()
+                        : favViews.get(i - 1).getId());
+                v.setNextFocusRightId(i == favViews.size() - 1 ? v.getId()
+                        : favViews.get(i + 1).getId());
+            }
+        }
+        for (int i = 0; i < homeRecentViews.size(); i++) {
+            View v = homeRecentViews.get(i);
+            v.setNextFocusUpId(v.getId());
+            v.setNextFocusDownId(favViews.isEmpty() ? v.getId()
+                    : favViews.get(Math.min(i, favViews.size() - 1)).getId());
+            v.setNextFocusLeftId(i == 0 ? v.getId()
+                    : homeRecentViews.get(i - 1).getId());
+            v.setNextFocusRightId(i == homeRecentViews.size() - 1 ? v.getId()
+                    : homeRecentViews.get(i + 1).getId());
         }
         wireGrid(appsViews);
         wireGrid(recentsViews);
@@ -1542,7 +2261,9 @@ public class MainActivity extends Activity {
     }
 
     private View findRestoreTarget() {
-        List<View> views = viewsOf(currentScreen);
+        List<View> views = viewsOf(lastFocusRow == ROW_HOME_RECENTS
+                && currentScreen == SCREEN_HOME
+                ? ROW_HOME_RECENTS : currentScreen);
         if (views.isEmpty()) views = favViews;
         if (views.isEmpty()) return null;
         if (lastFocusRow == currentScreen && lastFocusPkg != null) {
@@ -1551,7 +2272,9 @@ public class MainActivity extends Activity {
                 if (e != null && lastFocusPkg.equals(e.pkg)) return v;
             }
         }
-        int index = lastFocusRow == currentScreen ? lastFocusIndex : 0;
+        int index = (lastFocusRow == currentScreen
+                || lastFocusRow == ROW_HOME_RECENTS) ? lastFocusIndex
+                : (currentScreen == SCREEN_HOME && Skin.isCinema() ? 1 : 0);
         return views.get(Math.max(0, Math.min(index, views.size() - 1)));
     }
 
@@ -1749,22 +2472,24 @@ public class MainActivity extends Activity {
             menuOverlay.setLayoutParams(new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
-            menuOverlay.setBackgroundColor(Skin.isNeon() ? 0xB3070510 : 0xB3050710);
+            menuOverlay.setBackgroundColor(Skin.isCinema() ? 0xB3050000
+                    : Skin.isNeon() ? 0xB3070510 : 0xB3050710);
             menuOverlay.setVisibility(View.GONE);
             LinearLayout panel = new LinearLayout(this);
             panel.setOrientation(LinearLayout.VERTICAL);
-            panel.setBackground(Skin.marqueePanel(this, Skin.isNeon() ? 10 : 28));
+            panel.setBackground(Skin.marqueePanel(this, (Skin.isNeon() || Skin.isCinema()) ? 10 : 28));
             FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
                     Math.round(screenW * 0.36f), ViewGroup.LayoutParams.WRAP_CONTENT);
             panelLp.gravity = Gravity.CENTER;
             panel.setLayoutParams(panelLp);
-            panel.setPadding(Glass.dp(this, 28), Glass.dp(this, Skin.isNeon() ? 34 : 20),
+            panel.setPadding(Glass.dp(this, 28), Glass.dp(this, (Skin.isNeon() || Skin.isCinema()) ? 34 : 20),
                     Glass.dp(this, 28), Glass.dp(this, 20));
             menuTitleView = new TextView(this);
-            menuTitleView.setTextSize(Skin.isNeon() ? 28 : 24);
-            menuTitleView.setTextColor(Skin.isNeon() ? Skin.NEON_AMBER : Color.WHITE);
+            menuTitleView.setTextSize((Skin.isNeon() || Skin.isCinema()) ? 28 : 24);
+            menuTitleView.setTextColor(Skin.isCinema() ? Skin.CINEMA_TEXT
+                    : Skin.isNeon() ? Skin.NEON_AMBER : Color.WHITE);
             menuTitleView.setTypeface(Skin.titleTypeface());
-            if (Skin.isNeon()) menuTitleView.setLetterSpacing(0.1f);
+            if (Skin.isNeon() || Skin.isCinema()) menuTitleView.setLetterSpacing(0.1f);
             menuTitleView.setFocusable(false);
             menuTitleView.setPadding(0, 0, 0, Glass.dp(this, 14));
             panel.addView(menuTitleView);
@@ -1809,10 +2534,10 @@ public class MainActivity extends Activity {
         final String text = Skin.display(label);
         final TextView item = new TextView(this);
         item.setText(text);
-        item.setTextSize(Skin.isNeon() ? 20 : 18);
+        item.setTextSize((Skin.isNeon() || Skin.isCinema()) ? 20 : 18);
         item.setTextColor(Skin.textPrimary());
-        item.setTypeface(Skin.bodyTypeface(Skin.isNeon()));
-        if (Skin.isNeon()) item.setLetterSpacing(0.06f);
+        item.setTypeface(Skin.bodyTypeface(Skin.isNeon() || Skin.isCinema()));
+        if (Skin.isNeon() || Skin.isCinema()) item.setLetterSpacing(0.06f);
         item.setFocusable(true);
         item.setFocusableInTouchMode(true);
         item.setId(View.generateViewId());
@@ -1822,16 +2547,18 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = Glass.dp(this, 8);
         item.setLayoutParams(lp);
-        item.setBackground(Skin.panel(this, Skin.isNeon() ? 8 : 14, false));
+        item.setBackground(Skin.panel(this, (Skin.isNeon() || Skin.isCinema()) ? 8 : 14, false));
         item.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
                 v.setBackground(Skin.panel(MainActivity.this,
-                        Skin.isNeon() ? 8 : 14, hasFocus));
+                        (Skin.isNeon() || Skin.isCinema()) ? 8 : 14, hasFocus));
                 v.setElevation(hasFocus ? Glass.dp(MainActivity.this, 6) : 0);
-                if (Skin.isNeon()) {
+                if (Skin.isNeon() || Skin.isCinema()) {
                     item.setText(hasFocus ? "▶ " + text : text);
-                    item.setTextColor(hasFocus ? Skin.NEON_AMBER : Skin.textPrimary());
+                    item.setTextColor(hasFocus
+                            ? Skin.isCinema() ? Color.WHITE : Skin.NEON_AMBER
+                            : Skin.textPrimary());
                 }
             }
         });
@@ -2202,21 +2929,22 @@ public class MainActivity extends Activity {
 
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(Skin.marqueePanel(this, Skin.isNeon() ? 10 : 28));
+        panel.setBackground(Skin.marqueePanel(this, (Skin.isNeon() || Skin.isCinema()) ? 10 : 28));
         FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
                 Math.round(screenW * 0.9f), Math.round(screenH * 0.88f));
         panelLp.gravity = Gravity.CENTER;
         panel.setLayoutParams(panelLp);
-        panel.setPadding(Glass.dp(this, 36), Glass.dp(this, Skin.isNeon() ? 36 : 22),
+        panel.setPadding(Glass.dp(this, 36), Glass.dp(this, (Skin.isNeon() || Skin.isCinema()) ? 36 : 22),
                 Glass.dp(this, 36), Glass.dp(this, 22));
         overlay.addView(panel);
 
         TextView title = new TextView(this);
         title.setText(Skin.display("Buscar"));
-        title.setTextSize(Skin.isNeon() ? 36 : 32);
-        title.setTextColor(Skin.isNeon() ? Skin.NEON_AMBER : Color.WHITE);
+        title.setTextSize((Skin.isNeon() || Skin.isCinema()) ? 36 : 32);
+        title.setTextColor(Skin.isCinema() ? Skin.CINEMA_TEXT
+                : Skin.isNeon() ? Skin.NEON_AMBER : Color.WHITE);
         title.setTypeface(Skin.titleTypeface());
-        if (Skin.isNeon()) title.setLetterSpacing(0.12f);
+        if (Skin.isNeon() || Skin.isCinema()) title.setLetterSpacing(0.12f);
         title.setFocusable(false);
         panel.addView(title);
 
@@ -2229,7 +2957,7 @@ public class MainActivity extends Activity {
         searchQueryView.setFocusable(false);
         searchQueryView.setPadding(Glass.dp(this, 18), Glass.dp(this, 10),
                 Glass.dp(this, 18), Glass.dp(this, 10));
-        searchQueryView.setBackground(Skin.panel(this, Skin.isNeon() ? 8 : 14, false));
+        searchQueryView.setBackground(Skin.panel(this, (Skin.isNeon() || Skin.isCinema()) ? 8 : 14, false));
         LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         qLp.topMargin = Glass.dp(this, 12);
@@ -2381,14 +3109,15 @@ public class MainActivity extends Activity {
         lp.rightMargin = Glass.dp(this, 6);
         lp.bottomMargin = Glass.dp(this, 6);
         key.setLayoutParams(lp);
-        key.setBackground(Skin.panel(this, Skin.isNeon() ? 6 : 12, false));
+        key.setBackground(Skin.panel(this, (Skin.isNeon() || Skin.isCinema()) ? 6 : 12, false));
         key.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
                 v.setBackground(Skin.panel(MainActivity.this,
-                        Skin.isNeon() ? 6 : 12, hasFocus));
+                        (Skin.isNeon() || Skin.isCinema()) ? 6 : 12, hasFocus));
                 v.setElevation(hasFocus ? Glass.dp(MainActivity.this, 6) : 0);
-                key.setTextColor(hasFocus && Skin.isNeon()
+                key.setTextColor(hasFocus && Skin.isCinema() ? Color.WHITE
+                        : hasFocus && Skin.isNeon()
                         ? Skin.NEON_AMBER : Skin.textPrimary());
             }
         });
@@ -2553,12 +3282,12 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         lp.bottomMargin = Glass.dp(this, 8);
         tv.setLayoutParams(lp);
-        tv.setBackground(Skin.panel(this, Skin.isNeon() ? 8 : 14, false));
+        tv.setBackground(Skin.panel(this, (Skin.isNeon() || Skin.isCinema()) ? 8 : 14, false));
         tv.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
                 v.setBackground(Skin.panel(MainActivity.this,
-                        Skin.isNeon() ? 8 : 14, hasFocus));
+                        (Skin.isNeon() || Skin.isCinema()) ? 8 : 14, hasFocus));
                 v.setElevation(hasFocus ? Glass.dp(MainActivity.this, 6) : 0);
             }
         });
@@ -2574,12 +3303,12 @@ public class MainActivity extends Activity {
 
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.HORIZONTAL);
-        panel.setBackground(Skin.marqueePanel(this, Skin.isNeon() ? 10 : 28));
+        panel.setBackground(Skin.marqueePanel(this, (Skin.isNeon() || Skin.isCinema()) ? 10 : 28));
         FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
                 Math.round(screenW * 0.86f), Math.round(screenH * 0.88f));
         panelLp.gravity = Gravity.CENTER;
         panel.setLayoutParams(panelLp);
-        panel.setPadding(Glass.dp(this, 36), Glass.dp(this, Skin.isNeon() ? 38 : 22),
+        panel.setPadding(Glass.dp(this, 36), Glass.dp(this, (Skin.isNeon() || Skin.isCinema()) ? 38 : 22),
                 Glass.dp(this, 36), Glass.dp(this, 22));
         overlay.addView(panel);
 
@@ -2593,10 +3322,11 @@ public class MainActivity extends Activity {
 
         TextView title = new TextView(this);
         title.setText(Skin.display("Lil Controller"));
-        title.setTextSize(Skin.isNeon() ? 38 : 34);
-        title.setTextColor(Skin.isNeon() ? Skin.NEON_AMBER : Color.WHITE);
+        title.setTextSize((Skin.isNeon() || Skin.isCinema()) ? 38 : 34);
+        title.setTextColor(Skin.isCinema() ? Skin.CINEMA_TEXT
+                : Skin.isNeon() ? Skin.NEON_AMBER : Color.WHITE);
         title.setTypeface(Skin.titleTypeface());
-        if (Skin.isNeon()) title.setLetterSpacing(0.1f);
+        if (Skin.isNeon() || Skin.isCinema()) title.setLetterSpacing(0.1f);
         title.setFocusable(false);
         left.addView(title);
 
@@ -2656,7 +3386,7 @@ public class MainActivity extends Activity {
         panel.addView(qrCol);
 
         FrameLayout qrCard = new FrameLayout(this);
-        qrCard.setBackground(Skin.isNeon()
+        qrCard.setBackground((Skin.isNeon() || Skin.isCinema())
                 ? Skin.panel(this, 8, false)
                 : Glass.liquidGlass(this, 20, Glass.NEUTRO));
         int qrSize = Math.round(screenH * 0.33f);
@@ -2701,7 +3431,7 @@ public class MainActivity extends Activity {
         link.setFocusable(false);
         link.setPadding(Glass.dp(this, 16), Glass.dp(this, 8),
                 Glass.dp(this, 16), Glass.dp(this, 8));
-        link.setBackground(Skin.panel(this, Skin.isNeon() ? 8 : 14, false));
+        link.setBackground(Skin.panel(this, (Skin.isNeon() || Skin.isCinema()) ? 8 : 14, false));
         LinearLayout.LayoutParams linkLp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         linkLp.topMargin = Glass.dp(this, 8);
@@ -2725,12 +3455,12 @@ public class MainActivity extends Activity {
         close.setId(View.generateViewId());
         close.setPadding(Glass.dp(this, 44), Glass.dp(this, 11),
                 Glass.dp(this, 44), Glass.dp(this, 11));
-        close.setBackground(Skin.panel(this, Skin.isNeon() ? 8 : 14, false));
+        close.setBackground(Skin.panel(this, (Skin.isNeon() || Skin.isCinema()) ? 8 : 14, false));
         close.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
                 v.setBackground(Skin.panel(MainActivity.this,
-                        Skin.isNeon() ? 8 : 14, hasFocus));
+                        (Skin.isNeon() || Skin.isCinema()) ? 8 : 14, hasFocus));
                 v.setElevation(hasFocus ? Glass.dp(MainActivity.this, 6) : 0);
             }
         });
@@ -2769,6 +3499,7 @@ public class MainActivity extends Activity {
     }
 
     private void loadWallpaper() {
+        if (Skin.isCinema()) return; // fundo preto proprio, sem foto
         Bitmap bmp = null;
         try {
             File f = new File(WALLPAPER);
@@ -2793,14 +3524,15 @@ public class MainActivity extends Activity {
     }
 
     private void initShowcase() {
+        if (Skin.isCinema()) return; // sem filmes girando nesta skin
         showcaseFiles.clear();
         for (String[] item : SHOWCASE) {
             File f = new File(SHOWCASE_DIR + item[1]);
             if (f.exists() && f.length() > 0) showcaseFiles.add(item[1]);
         }
         if (showcaseFiles.isEmpty()) {
-            showcaseTitle.setText(Skin.isNeon() ? "LIL TV" : "");
-            showcaseSummary.setText(Skin.isNeon()
+            showcaseTitle.setText((Skin.isNeon() || Skin.isCinema()) ? "LIL TV" : "");
+            showcaseSummary.setText((Skin.isNeon() || Skin.isCinema())
                     ? "Escolha um favorito ou abra o menu com ◀" : "");
             return;
         }
@@ -2808,6 +3540,7 @@ public class MainActivity extends Activity {
     }
 
     private void startShowcase() {
+        if (Skin.isCinema()) return;
         if (showcaseRunning || showcaseFiles.isEmpty()) return;
         if (showcaseIndex < 0) {
             // Primeira imagem entra mesmo com a rotacao parada.
@@ -2934,7 +3667,7 @@ public class MainActivity extends Activity {
         String cached = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getString("weather_text", null);
         if (cached != null && weatherView != null) {
-            weatherView.setText(cached);
+            weatherView.setText(weatherForSkin(cached));
             weatherView.setVisibility(View.VISIBLE);
         }
         new Thread(new Runnable() {
@@ -2976,7 +3709,7 @@ public class MainActivity extends Activity {
                         @Override
                         public void run() {
                             if (weatherView != null) {
-                                weatherView.setText(text);
+                                weatherView.setText(weatherForSkin(text));
                                 weatherView.setVisibility(View.VISIBLE);
                             }
                         }
@@ -2985,6 +3718,14 @@ public class MainActivity extends Activity {
                 }
             }
         }).start();
+    }
+
+    /** Na Cinema o clima vira "SAO LUIS · 27°", como na previa. */
+    private String weatherForSkin(String text) {
+        if (!Skin.isCinema() || text == null) return text;
+        java.util.regex.Matcher m = java.util.regex.Pattern
+                .compile("([0-9]+)°C").matcher(text);
+        return m.find() ? "SÃO LUÍS · " + m.group(1) + "°" : text;
     }
 
     // ------------------------------------------------------------- hardware/tick
@@ -3011,6 +3752,7 @@ public class MainActivity extends Activity {
             hwEspaco.setText(label("Espaço ", espaco < 0 ? "—" : espaco + "%"));
             hwNet.setText(label("Internet ", netText));
             hwTemp.setTextColor(temp > 85 ? 0xFFF87171
+                    : Skin.isCinema() ? Skin.withAlpha(Skin.CINEMA_RED_BRIGHT, 200)
                     : Skin.isNeon() ? Skin.withAlpha(Skin.NEON_CYAN, 200) : 0xCCFFFFFF);
             if (temp > 85 && System.currentTimeMillis() - lastTempWarn > 5 * 60_000) {
                 lastTempWarn = System.currentTimeMillis();
@@ -3031,7 +3773,7 @@ public class MainActivity extends Activity {
 
     private String label(String prefix, String value) {
         String s = prefix + value;
-        return Skin.isNeon() ? s.toUpperCase(Locale.ROOT) : s;
+        return (Skin.isNeon() || Skin.isCinema()) ? s.toUpperCase(Locale.ROOT) : s;
     }
 
     private void updateDateAndStatus() {

@@ -5,14 +5,16 @@ Dois apps feitos para o projetor **HY320** (Android 11, Allwinner H713):
 ## 📺 Lil TV
 
 Launcher personalizado com fundo cinematográfico rotativo (Showcase),
-home limpa só com os **Favoritos**, **menu lateral escondido** (D-pad ◀ a
-partir do primeiro item da tela) com Início, Buscar, **Recentes**, Apps,
-Timer e tela, **Lil Controller**, Skins e Ajustes, e faixa de indicadores
-de hardware (temperatura, CPU, RAM, espaço e internet).
+home com **Recentes** e **Favoritos** (na skin Cinema, só os três
+streamings em carrossel), **menu lateral escondido** (D-pad ◀ a partir
+do primeiro item da tela; na Cinema, ▲/▼ ou tecla MENU) com Início,
+Buscar, **Recentes**, Apps, Timer e tela, **Lil Controller**, Skins e
+Ajustes, e faixa de indicadores de hardware (temperatura, CPU, RAM,
+espaço e internet).
 
 ### Skins
 
-Duas interfaces completas, trocáveis em **Skins** no menu lateral (a
+Três interfaces completas, trocáveis em **Skins** no menu lateral (a
 escolha fica salva e vale para todas as telas):
 
 - **Liquid Glass** — o visual original estilo Apple TV: vidro fumê,
@@ -22,19 +24,22 @@ escolha fica salva e vale para todas as telas):
   destaque), neon magenta/ciano, tipografia condensada em caixa alta +
   monoespacada, scanlines sutis sobre o Showcase e cards pretos com
   borda dupla de neon na cor da marca do app; o foco acende o neon.
+- **Cinema** — reformulação de layout (variante "Pôsteres"): editorial
+  preto/vermelho escuro, **sem Showcase/filmes girando**, eyebrow
+  "SESSÃO PRIVADA", título "Cinema." extra-light e somente **Nuvio,
+  Crunchyroll e YouCine** como pôsteres verticais numerados num
+  **carrossel centrado** — o selecionado sempre no meio, maior e com
+  glow vermelho; ◀▶ desliza os pôsteres entre as posições com animação
+  e **loop infinito** nos dois sentidos. O menu lateral abre com
+  **▲/▼** ou tecla MENU (dica "▲ MENU" no rodapé); VOLTAR/▶ fecha.
 
-### Ícones próprios
+### Ícones
 
-Os ícones originais dos apps não combinam entre si, então a Lil TV
-redesenha cada um como um tile uniforme na linguagem da skin ativa:
-apps conhecidos (YouTube/SmartTube, Crunchyroll, Nuvio/Stremio,
-Spotify, Netflix, YouCine, Play Store, Tailscale, PSP, MS Projetor…)
-ganham um **glifo próprio desenhado em vetor** na cor da marca; os
-demais usam o ícone original centralizado, com respiro consistente,
-sobre um tile em gradiente da cor dominante do próprio ícone. No
-Liquid Glass o tile é arredondado em gradiente da marca com glifo
-branco; no Letreiro Neon é preto com borda de neon, scanlines e glifo
-neon com brilho.
+O **ícone original** de cada app é mantido — só adaptado para combinar
+com o sistema: recorte arredondado (squircle), tamanho e respiro
+uniformes e uma moldura/fundo discreto na paleta da skin ativa (a cor
+da marca só tinge o fundo/moldura). Nada de ícone redesenhado do zero:
+a identidade de cada app continua reconhecível.
 
 - Pacote: `com.lilgoat.tvlauncher`
 - Fonte em [`lil-tv/`](lil-tv/) — Java puro, UI programática, build manual
@@ -51,7 +56,7 @@ renomeado e com logo própria.
 
 ### Instalar o Lil Controller no celular
 
-Na tela inicial da Lil TV, abra o menu lateral (◀) e o item
+Na tela inicial da Lil TV, abra o menu lateral (◀; na skin Cinema, ▲) e o item
 **Lil Controller**, e aponte a
 câmera do celular para o QR code — ou baixe direto:
 **[LilController.apk](https://github.com/robyy2k/lil-tv/releases/latest/download/LilController.apk)**
@@ -66,6 +71,12 @@ câmera do celular para o QR code — ou baixe direto:
 
 Na [release mais recente](https://github.com/robyy2k/lil-tv/releases/latest):
 `LilTV.apk` (launcher do projetor) e `LilController.apk` (controle no celular).
+
+## Novidades da Lil TV v1.3.0
+
+- **Skin Cinema** ("Pôsteres"): carrossel centrado só com Nuvio, Crunchyroll e YouCine, loop infinito ◀▶ com animação de deslize/crescimento, sem Showcase. Menu lateral com **▲/▼** ou tecla MENU.
+- **Recentes na home** das skins Liquid Glass e Letreiro Neon (fileira acima dos Favoritos; ▲▼ alterna entre as fileiras).
+- **Ícones originais adaptados** em todas as skins (recorte arredondado + moldura discreta), substituindo os glifos desenhados.
 
 ## Novidades da Lil TV v1.2.0
 
