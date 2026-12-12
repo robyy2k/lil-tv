@@ -8,14 +8,14 @@ Launcher personalizado com fundo cinematográfico rotativo (Showcase),
 home com **Recentes** e **Favoritos** (na skin Cinema, só os três
 streamings em carrossel), **menu lateral escondido** (D-pad ◀ a partir
 do primeiro item da tela; na Cinema, ▲/▼ ou tecla MENU) com Início,
-Buscar, **Recentes**, Apps, Timer e tela, **Lil Controller**, Skins e
-Ajustes, e faixa de indicadores de hardware (temperatura, CPU, RAM,
+Buscar, **Recentes**, Apps, Timer e tela, **Lil Controller**, Skins,
+Perfil, Entradas/HDMI e Ajustes, e faixa de indicadores de hardware (temperatura, CPU, RAM,
 espaço e internet).
 
 ### Skins
 
-Três interfaces completas, trocáveis em **Skins** no menu lateral (a
-escolha fica salva e vale para todas as telas):
+Cinco interfaces completas, trocáveis em **Skins** no menu lateral (a
+escolha fica salva por perfil e vale para todas as telas):
 
 - **Liquid Glass** — o visual original estilo Apple TV: vidro fumê,
   cantos bem arredondados, anel branco fino no foco.
@@ -32,6 +32,12 @@ escolha fica salva e vale para todas as telas):
   glow vermelho; ◀▶ desliza os pôsteres entre as posições com animação
   e **loop infinito** nos dois sentidos. O menu lateral abre com
   **▲/▼** ou tecla MENU (dica "▲ MENU" no rodapé); VOLTAR/▶ fecha.
+- **Arcade** — retrô anos 80/90: céu estrelado, sol listrado e grade
+  neon em perspectiva, apps como cartuchos, tipografia mono em caixa
+  alta, "INSERT COIN". Home com Recentes + Favoritos.
+- **Lo-fi** — tons quentes de fim de tarde, chuva fina, relógio grande
+  à esquerda com data/clima/perfil e as fileiras à direita. Home com
+  Recentes + Favoritos.
 
 ### Ícones
 
@@ -71,6 +77,18 @@ câmera do celular para o QR code — ou baixe direto:
 
 Na [release mais recente](https://github.com/robyy2k/lil-tv/releases/latest):
 `LilTV.apk` (launcher do projetor) e `LilController.apk` (controle no celular).
+
+## Novidades da Lil TV v2.0.0
+
+- **Sons de navegação** sintetizados estilo console (clique/confirmar), com liga/desliga em **Ajustes** (padrão: ligados).
+- **Animação de abertura** na partida fria (logo + cascata, ~1 s, pulável com qualquer tecla) e **transição ao abrir app** (o card expande e a tela escurece; fade-in ao voltar).
+- **Protetor de tela Cinema**: após 2/5/10 min sem uso na home (padrão 5, configurável em Ajustes/Timer e tela), relógio vermelho discreto com grão de filme e deslocamento lento anti burn-in; qualquer tecla acorda consumindo a tecla.
+- **Agora tocando**: card discreto na home quando há mídia tocando (MediaSession), com título/artista/app e botões focáveis de pausar/retomar e próxima faixa. Precisa conceder o listener uma vez via ADB: `cmd notification allow_listener com.lilgoat.tvlauncher/com.lilgoat.tvlauncher.MediaNotificationListener`. Apps que não expõem título mostram o nome do app.
+- **Entradas/HDMI** no menu lateral: tenta a tela de entradas do sistema; no HY320 não há essa tela, então abre os Ajustes do sistema com aviso (sem item morto).
+- **Perfis Roberth/Jucy**: favoritos, skin e modo noturno próprios por perfil; troca em **Perfil** no menu lateral, nome do perfil aparece na home.
+- **Backup de configurações** em Ajustes: exportar/importar `/sdcard/LilTV/backup.json` (favoritos dos dois perfis, skins, modo noturno, timer, sons, protetor e Showcase); se o scoped storage bloquear, usa a pasta do app em `/sdcard/Android/data/com.lilgoat.tvlauncher/files/`.
+- **Skins Arcade e Lo-fi** (ver acima) — cinco skins no total.
+- Correções: menus centrais **roláveis** com foco que acompanha (Exportar/Importar backup alcançáveis em todas as skins), rótulos de menu/cards sem truncar nas skins estilizadas.
 
 ## Novidades da Lil TV v1.3.0
 
