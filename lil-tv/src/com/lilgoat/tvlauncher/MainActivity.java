@@ -16,7 +16,6 @@ import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
 import android.graphics.Color;
 import android.graphics.Outline;
-import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
 import android.net.Uri;
@@ -33,7 +32,7 @@ import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.ViewOutlineProvider;
-import android.view.WindowManager;
+import android.view.animation.DecelerateInterpolator;
 import android.widget.FrameLayout;
 import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
@@ -55,66 +54,56 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
 import java.util.HashMap;
-import java.util.HashSet;
-import java.util.Map;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
- * Tela inicial estilo Apple TV com Liquid Glass.
+ * Lil TV — launcher do projetor HY320 (Android 11, 1920x1080, D-pad).
  *
- * Layout v1.0.10 (tudo programatico, sem XML): fundo cinematografico em
- * tela cheia (Showcase rotativo de filmes, crossfade a cada 18 s), com o
- * minimo de cromo por cima — titulo do destaque + resumo discreto em cima
- * a esquerda, data/relogio/status em pill de vidro a direita, e as
- * fileiras (Favoritos e Apps) + dock de vidro na parte inferior. O hero
- * de vidro da v1.0.7 foi removido: a imagem e a estrela, como na tela do
- * Apple TV. Sem o Showcase (sem imagens), cai para a foto do Porsche.
+ * v1.2.0 — redesign:
+ *  - Home limpa: so os Favoritos (+ Showcase, clima, relogio, hardware).
+ *    Sem dock e sem fileiras de Apps/Recentes na home.
+ *  - Menu lateral escondido a esquerda: abre com D-pad para a esquerda a
+ *    partir do primeiro item da tela (ou tecla MENU), fecha com direita/
+ *    VOLTAR. Itens: Inicio, Buscar, Recentes, Apps, Timer e tela,
+ *    Lil Controller, Skins, Ajustes. Deslize leve de 220 ms.
+ *  - Recentes e Apps viraram telas de
+ *    grade (6 colunas) acessadas pelo menu lateral, com o menu contextual
+ *    de segurar OK funcionando igual.
+ *  - Skins (Skin.java): "Liquid Glass" (visual original) e "Letreiro
+ *    Neon" (cinema de rua retro). Troca em Skins no menu lateral (ou em
+ *    Ajustes), persiste em SharedPreferences e recria a Activity.
+ *  - Icones proprios (AppIcons.java): tiles uniformes na linguagem da
+ *    skin, glifos desenhados para os apps conhecidos e fallback elegante
+ *    com o icone original sobre gradiente da cor dominante.
  *
- * v1.0.10 — corte do card focado (em cima E embaixo): o card focado
- * cresce 1.12x e o anel de foco sumia nas bordas de cima/embaixo. A causa,
- * provada por analise de pixels nos screenshots da v1.0.9 e por logcat:
- * NESTE APARELHO (HY320, Android 11, Allwinner H713) a escala de View
- * NAO e aplicada na renderizacao vertical — o dump dizia 320x180 e o
- * logcat confirmava scale=1.12,1.12, mas nos pixels o vidro e o icone
- * ficavam em 320x160 (scaleX sim, scaleY nao). Nem a camada de hardware
- * nem o ViewPropertyAnimator eram a causa (testados e descartados). Por
- * isso a v1.0.10 NAO usa mais escala no foco: o foco e indicado pelo
- * anel branco + vidro mais opaco + elevacao, sem crescimento — assim o
- * card aparece inteiro, com o anel visivel nos 4 lados, sem nada cortado.
- * A fileira ganhou folga vertical (padding 14dp, scroll cardH + 28dp)
- * para o anel e a sombra terem margem, a top bar ganhou margem superior
- * maior (area segura) e o conteudo ganhou margem inferior, para o dock
- * nao encostar na borda da tela.
- *
- * Navegacao por D-pad com fiacao explicita (setNextFocusUpId/DownId por
- * indice de coluna); esquerda/direita dentro da fileira e nativa.
- * Sem controle pelo celular, sem updater, sem WebView.
+ * Foco: fiacao explicita, SEM escala no foco (neste aparelho a escala de
+ * View nao e aplicada na vertical e cortava o anel — ver historico da
+ * v1.0.10). O foco e borda/anel + elevacao, nas duas skins.
  */
 public class MainActivity extends Activity {
 
     private static final String PREFS = "lil_tv";
     private static final String KEY_FAVS = "favs";
+    private static final String KEY_SKIN = "skin";
     private static final String WALLPAPER = "/sdcard/Download/porsche-wallhaven.png";
     private static final int REQ_STORAGE = 1;
     private static final long TICK_MS = 3_000;
     private static final long NET_INTERVAL_MS = 60_000;
+    private static final int COLS = 6;
 
-    // Showcase cinematografico (v1.0.8): backdrops 1920x1080 em
-    // /sdcard/LilTV/showcase/, rotacao com crossfade a cada 18 s.
+    // Telas.
+    private static final int SCREEN_HOME = 0;
+    private static final int SCREEN_APPS = 1;
+    private static final int SCREEN_RECENTS = 3;
+
     private static final String SHOWCASE_DIR = "/sdcard/LilTV/showcase/";
     private static final long SHOWCASE_INTERVAL_MS = 18_000;
     private static final long SHOWCASE_FADE_MS = 900;
 
-    /**
-     * Curadoria do Showcase: {titulo em caixa alta, arquivo, resumo de 1 linha}.
-     * Imagens: backdrops oficiais via CDN do TMDB (image.tmdb.org/t/p/original/),
-     * baixados e reduzidos para 1920x1080 exatos. Resumos de 1 frase, sem spoiler.
-     * Avatar e John Wick 4 ficaram de fora: o caminho do backdrop deles nao
-     * foi confirmado em nenhuma fonte verificada.
-     */
     private static final String[][] SHOWCASE = {
             {"FOUNDATION", "showcase_01-foundation.jpg",
                     "Exilados tentam salvar a humanidade enquanto o Império Galáctico cai."},
@@ -134,7 +123,6 @@ public class MainActivity extends Activity {
                     "Em seu segundo ano, Batman enfrenta o Charada nas ruas de Gotham."},
     };
 
-    /** Favoritos iniciais (so entram os que estiverem instalados). */
     private static final String[] DEFAULT_FAVS = {
             "org.smarttube.stable",
             "com.crunchyroll.crunchyroid",
@@ -146,24 +134,19 @@ public class MainActivity extends Activity {
             "com.google.android.youtube.tv",
     };
 
-    // Cor da marca: extraida do icone do app (AppColors), nunca do banner.
-    // (A paleta fixa de reserva vive em AppColors.FALLBACK.)
-
-    // Medidas em px, derivadas da tela real (o projetor e 1920x1080).
     private int screenW;
     private int screenH;
     private int sideMargin;
     private int cardW;
     private int cardH;
+    private int gridCardW;
+    private int gridCardH;
+    private int sidePanelW;
     private int gap;
+    private int currentScreen = SCREEN_HOME;
 
     private FrameLayout root;
     private ImageView bgView;
-    private TextView dateView;
-    private ImageView wifiIcon;
-    private ImageView btIcon;
-    // Showcase cinematografico (v1.0.8): dois ImageViews em tela cheia que
-    // fazem crossfade; o titulo/resumo do destaque fica na top bar.
     private ImageView showcaseA;
     private ImageView showcaseB;
     private Bitmap showcaseBmpA;
@@ -171,29 +154,54 @@ public class MainActivity extends Activity {
     private boolean showcaseFrontIsA = true;
     private TextView showcaseTitle;
     private TextView showcaseSummary;
+    private TextView showcaseEyebrow;
     private final List<String> showcaseFiles = new ArrayList<>();
     private int showcaseIndex = -1;
     private boolean showcaseRunning = false;
+    private long showcaseIntervalMs = SHOWCASE_INTERVAL_MS;
+
+    private TextView dateView;
+    private ImageView wifiIcon;
+    private ImageView btIcon;
+    private TextView weatherView;
+    private TextView timerChipView;
     private TextView hwTemp;
     private TextView hwCpu;
     private TextView hwRam;
     private TextView hwEspaco;
     private TextView hwNet;
-
-    // v1.1.0: fileira Continuar assistindo (recentes), clima, timer,
-    // busca, menus e modo noturno.
-    private View recentsSection;
-    private HorizontalScrollView recentsScroll;
-    private LinearLayout recentsRow;
-    private final List<View> recentsViews = new ArrayList<>();
-    private TextView weatherView;
-    private TextView timerChipView;
     private View nightView;
     private TextView tempBanner;
     private long lastTempWarn = 0;
     private long timerDeadline = 0;
     private boolean timerWarned = false;
-    private long showcaseIntervalMs = SHOWCASE_INTERVAL_MS;
+
+    // Telas e fileiras/grades.
+    private View homeScreen;
+    private View appsScreen;
+    private View recentsScreen;
+    private HorizontalScrollView favScroll;
+    private LinearLayout favRow;
+    private LinearLayout appsGrid;
+    private LinearLayout recentsGrid;
+    private ScrollView appsScrollView;
+    private ScrollView recentsScrollView;
+    private TextView appsSubtitle;
+    private TextView recentsSubtitle;
+    private final List<View> favViews = new ArrayList<>();
+    private final List<View> appsViews = new ArrayList<>();
+    private final List<View> recentsViews = new ArrayList<>();
+    /** Views da primeira coluna: esquerda nelas abre o menu lateral. */
+    private final List<View> leftEdgeViews = new ArrayList<>();
+
+    // Menu lateral.
+    private FrameLayout sideMenu;
+    private View sideHandle;
+    private final List<View> sideMenuItems = new ArrayList<>();
+    private boolean sideMenuOpen = false;
+    private View preMenuFocus;
+
+    // Overlays.
     private FrameLayout menuOverlay;
     private LinearLayout menuBox;
     private TextView menuTitleView;
@@ -204,42 +212,27 @@ public class MainActivity extends Activity {
     private final StringBuilder searchQuery = new StringBuilder();
     private final List<View> searchKeys = new ArrayList<>();
     private View searchFirstKey;
-
-    private HorizontalScrollView favScroll;
-    private HorizontalScrollView appsScroll;
-    private LinearLayout favRow;
-    private LinearLayout appsRow;
-    private final List<View> favViews = new ArrayList<>();
-    private final List<View> appsViews = new ArrayList<>();
-    private final List<View> dockItems = new ArrayList<>();
-    // Tutorial do Lil Controller (v1.0.11): overlay com QR de instalacao.
-    // v1.0.12: virou menu de verdade — passos focaveis com rolagem e o
-    // link escrito abaixo do QR (feedback do Roberth: cortava embaixo).
     private FrameLayout tutorialOverlay;
     private View tutorialCloseBtn;
     private View tutorialFirstStep;
     private ScrollView tutorialScroll;
+    private View overlayReturnFocus;
 
     private List<AppEntry> allApps = new ArrayList<>();
+    private Map<String, Long> recentTimes = new HashMap<>();
     private final Hardware hw = new Hardware();
     private final Handler handler = new Handler(Looper.getMainLooper());
     private String netText = "—";
     private long lastNetTest = 0;
     private boolean netRunning = false;
 
-    // Ultimo foco (p/ restaurar no onResume, depois do buildRows).
-    // row: 0 = Favoritos, 1 = Apps, 2 = dock.
-    private int lastFocusRow = 0;
+    // Ultimo foco por tela (restaurar apos buildRows/onResume/recreate).
+    private int lastFocusRow = SCREEN_HOME;
     private int lastFocusIndex = 0;
     private String lastFocusPkg = null;
-    // So registra o foco depois do primeiro restore: o auto-foco da janela
-    // (primeiro focavel da arvore = dock) nao pode virar "ultimo foco".
     private boolean focusRestored = false;
-    // buildRows recria as views e o auto-foco do sistema cai no dock: nao
-    // registra nada enquanto estiver reconstruindo (ate o restore terminar).
     private boolean rebuilding = false;
 
-    /** Um app instalavel da tela inicial. */
     private static final class AppEntry {
         final String pkg;
         final String label;
@@ -265,14 +258,24 @@ public class MainActivity extends Activity {
         screenH = dm.heightPixels;
         sideMargin = Math.round(screenW * 0.033f);
         gap = Math.round(screenW * 0.008f);
-        cardW = (screenW - 2 * sideMargin - 5 * gap) / 6;
+        cardW = (screenW - 2 * sideMargin - 5 * gap) / COLS;
         cardH = cardW * 9 / 16;
+        // Grade: desconta tambem o padding lateral da grade (20dp x2),
+        // senao a ultima coluna corta na borda (sem rolagem horizontal).
+        gridCardW = (screenW - 2 * sideMargin - 2 * Glass.dp(this, 20)
+                - 5 * gap) / COLS;
+        gridCardH = gridCardW * 9 / 16;
+        sidePanelW = Math.round(screenW * 0.24f);
 
-        showcaseIntervalMs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getLong("showcase_interval", SHOWCASE_INTERVAL_MS);
-        timerDeadline = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
-                .getLong("timer_deadline", 0);
+        SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+        Skin.setCurrent(prefs.getInt(KEY_SKIN, Skin.GLASS));
+        showcaseIntervalMs = prefs.getLong("showcase_interval", SHOWCASE_INTERVAL_MS);
+        timerDeadline = prefs.getLong("timer_deadline", 0);
         if (timerDeadline <= System.currentTimeMillis()) timerDeadline = 0;
+        if (savedInstanceState != null) {
+            currentScreen = savedInstanceState.getInt("screen", SCREEN_HOME);
+            lastFocusRow = currentScreen;
+        }
         buildUi();
         applyNightMode();
         loadWallpaper();
@@ -280,11 +283,17 @@ public class MainActivity extends Activity {
         handler.postDelayed(weatherRunnable, 30 * 60_000);
         handler.post(timerRunnable);
         buildRows();
+        showScreen(currentScreen, false);
         requestStoragePermission();
         handler.post(tickRunnable);
         initShowcase();
-        // Foco inicial no primeiro card de Favoritos (ou no "+" se vazia).
         restoreFocus();
+    }
+
+    @Override
+    protected void onSaveInstanceState(Bundle outState) {
+        super.onSaveInstanceState(outState);
+        outState.putInt("screen", currentScreen);
     }
 
     @Override
@@ -294,16 +303,13 @@ public class MainActivity extends Activity {
         handler.removeCallbacks(tickRunnable);
         handler.post(tickRunnable);
         startShowcase();
-        // buildRows recria as views e o foco se perde: volta para onde estava.
-        restoreFocus();
+        if (!sideMenuOpen && !anyOverlayOpen()) restoreFocus();
     }
 
     @Override
     public void onWindowFocusChanged(boolean hasFocus) {
         super.onWindowFocusChanged(hasFocus);
-        // A janela ganha foco depois do onResume; se o restore postado la
-        // falhou (view ainda sem janela), tenta de novo aqui.
-        if (hasFocus) restoreFocus();
+        if (hasFocus && !sideMenuOpen && !anyOverlayOpen()) restoreFocus();
     }
 
     @Override
@@ -319,29 +325,59 @@ public class MainActivity extends Activity {
         handler.removeCallbacksAndMessages(null);
     }
 
-    /** Teclado fisico / Lil Controller digitando na busca. */
+    private boolean anyOverlayOpen() {
+        return (searchOverlay != null && searchOverlay.getVisibility() == View.VISIBLE)
+                || (menuOverlay != null && menuOverlay.getVisibility() == View.VISIBLE)
+                || (tutorialOverlay != null
+                        && tutorialOverlay.getVisibility() == View.VISIBLE);
+    }
+
+    /**
+     * D-pad: esquerda na primeira coluna abre o menu lateral; direita (ou
+     * esquerda) com o menu aberto fecha; tecla MENU abre de qualquer tela.
+     * Na busca, letras do teclado fisico/Lil Controller digitam.
+     */
     @Override
     public boolean dispatchKeyEvent(KeyEvent event) {
-        if (searchOverlay != null && searchOverlay.getVisibility() == View.VISIBLE
-                && event.getAction() == KeyEvent.ACTION_DOWN) {
+        if (event.getAction() == KeyEvent.ACTION_DOWN) {
             int code = event.getKeyCode();
-            if (code == KeyEvent.KEYCODE_DEL) {
-                if (searchQuery.length() > 0) {
-                    searchQuery.deleteCharAt(searchQuery.length() - 1);
-                    updateSearch();
+            if (searchOverlay != null
+                    && searchOverlay.getVisibility() == View.VISIBLE) {
+                if (code == KeyEvent.KEYCODE_DEL) {
+                    if (searchQuery.length() > 0) {
+                        searchQuery.deleteCharAt(searchQuery.length() - 1);
+                        updateSearch();
+                    }
+                    return true;
                 }
-                return true;
-            }
-            if (code == KeyEvent.KEYCODE_SPACE) {
-                searchQuery.append(' ');
-                updateSearch();
-                return true;
-            }
-            int ch = event.getUnicodeChar();
-            if (ch >= 32 && ch < 127) {
-                searchQuery.append((char) ch);
-                updateSearch();
-                return true;
+                if (code == KeyEvent.KEYCODE_SPACE) {
+                    searchQuery.append(' ');
+                    updateSearch();
+                    return true;
+                }
+                int ch = event.getUnicodeChar();
+                if (ch >= 32 && ch < 127) {
+                    searchQuery.append((char) ch);
+                    updateSearch();
+                    return true;
+                }
+            } else if (!anyOverlayOpen()) {
+                if (sideMenuOpen) {
+                    if (code == KeyEvent.KEYCODE_DPAD_RIGHT
+                            || code == KeyEvent.KEYCODE_DPAD_LEFT) {
+                        closeSideMenu(true);
+                        return true;
+                    }
+                } else if (code == KeyEvent.KEYCODE_MENU) {
+                    openSideMenu();
+                    return true;
+                } else if (code == KeyEvent.KEYCODE_DPAD_LEFT) {
+                    View focused = getCurrentFocus();
+                    if (focused != null && leftEdgeViews.contains(focused)) {
+                        openSideMenu();
+                        return true;
+                    }
+                }
             }
         }
         return super.dispatchKeyEvent(event);
@@ -361,11 +397,21 @@ public class MainActivity extends Activity {
             hideControllerTutorial();
             return;
         }
-        super.onBackPressed();
+        if (sideMenuOpen) {
+            closeSideMenu(true);
+            return;
+        }
+        if (currentScreen != SCREEN_HOME) {
+            showScreen(SCREEN_HOME, true);
+            focusFirstOf(SCREEN_HOME);
+            return;
+        }
+        // Home do launcher: VOLTAR nao sai para lugar nenhum.
     }
 
     @Override
-    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+    public void onRequestPermissionsResult(int requestCode, String[] permissions,
+                                           int[] grantResults) {
         if (requestCode == REQ_STORAGE && grantResults.length > 0
                 && grantResults[0] == PackageManager.PERMISSION_GRANTED) {
             loadWallpaper();
@@ -378,6 +424,7 @@ public class MainActivity extends Activity {
         root = new FrameLayout(this);
         root.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.setClipChildren(false);
 
         bgView = new ImageView(this);
         bgView.setScaleType(ImageView.ScaleType.CENTER_CROP);
@@ -385,8 +432,6 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(bgView);
 
-        // Showcase em tela cheia (v1.0.8): dois ImageViews que fazem
-        // crossfade; por baixo fica o bgView (foto do Porsche ou gradiente).
         showcaseA = new ImageView(this);
         showcaseA.setScaleType(ImageView.ScaleType.CENTER_CROP);
         showcaseA.setLayoutParams(new FrameLayout.LayoutParams(
@@ -400,64 +445,50 @@ public class MainActivity extends Activity {
         showcaseB.setAlpha(0f);
         root.addView(showcaseB);
 
-        // Scrims suaves para legibilidade, sem apagar a imagem: escurece
-        // so o topo (titulo + relogio) e a base (fileiras + dock).
+        // Scrims de legibilidade (topo e base), sem apagar a imagem.
         View topScrim = new View(this);
         topScrim.setBackground(new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x8C000000, 0x00000000}));
+                new int[]{Skin.isNeon() ? 0xB3070510 : 0x8C000000, 0x00000000}));
         FrameLayout.LayoutParams topLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.round(screenH * 0.22f));
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.round(screenH * 0.24f));
         topLp.gravity = Gravity.TOP;
         topScrim.setLayoutParams(topLp);
         root.addView(topScrim);
         View bottomScrim = new View(this);
         bottomScrim.setBackground(new GradientDrawable(
                 GradientDrawable.Orientation.TOP_BOTTOM,
-                new int[]{0x00000000, 0xA6000000}));
+                new int[]{0x00000000, Skin.isNeon() ? 0xD9070510 : 0xA6000000}));
         FrameLayout.LayoutParams botLp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, Math.round(screenH * 0.52f));
         botLp.gravity = Gravity.BOTTOM;
         bottomScrim.setLayoutParams(botLp);
         root.addView(bottomScrim);
 
-        LinearLayout content = new LinearLayout(this);
-        content.setOrientation(LinearLayout.VERTICAL);
-        content.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        content.setPadding(sideMargin, Math.round(screenH * 0.028f),
-                sideMargin, Glass.dp(this, 10));
-        // v1.0.10: o anel de foco e a sombra nao podem ser cortados por
-        // nenhum ancestral (clip) e precisam de folga ao redor do card.
-        // (Antes da v1.0.10 o card crescia 1.12x no foco; o crescimento
-        // foi removido porque neste aparelho a escala nao e aplicada na
-        // vertical — a folga agora serve ao anel e a sombra.)
-        // v1.0.10: margem superior maior (area segura p/ o titulo do
-        // Showcase, o projetor pode ter um pequeno overscan) e margem
-        // inferior para o dock nao encostar na borda da tela no foco.
-        content.setClipChildren(false);
-        content.setClipToPadding(false);
-        root.setClipChildren(false);
-        root.addView(content);
+        // Scanlines do Letreiro Neon sobre o showcase (estatico, barato).
+        Drawable scan = Skin.scanlines();
+        if (scan != null) {
+            View scanView = new View(this);
+            scanView.setBackground(scan);
+            scanView.setFocusable(false);
+            scanView.setLayoutParams(new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            root.addView(scanView);
+        }
 
-        content.addView(buildTopBar());
-        // Espaco flexivel: a imagem domina o meio da tela; as fileiras e
-        // o dock ficam na parte inferior, como na tela do Apple TV.
-        View spacer = new View(this);
-        LinearLayout.LayoutParams spacerLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
-        spacer.setLayoutParams(spacerLp);
-        spacer.setFocusable(false);
-        content.addView(spacer);
-        content.addView(buildHardwareStrip());
-        recentsSection = buildRowSection(getString(R.string.row_recents), 3);
-        content.addView(recentsSection);
-        content.addView(buildRowSection(getString(R.string.row_favorites), 0));
-        content.addView(buildRowSection(getString(R.string.row_apps), 1));
-        content.addView(buildDock());
+        homeScreen = buildHomeScreen();
+        root.addView(homeScreen);
+        appsScreen = buildGridScreen(SCREEN_APPS);
+        root.addView(appsScreen);
+        recentsScreen = buildGridScreen(SCREEN_RECENTS);
+        root.addView(recentsScreen);
 
-        // Modo noturno: camada escura sobre tudo (overlays entram depois
-        // e ficam por cima via bringToFront ao abrir).
+        sideHandle = buildSideHandle();
+        root.addView(sideHandle);
+        sideMenu = buildSideMenu();
+        root.addView(sideMenu);
+
         nightView = new View(this);
         nightView.setBackgroundColor(0x59000000);
         nightView.setFocusable(false);
@@ -466,15 +497,14 @@ public class MainActivity extends Activity {
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         root.addView(nightView);
 
-        // Aviso de temperatura alta (discreto, topo central).
         tempBanner = new TextView(this);
         tempBanner.setTextSize(16);
-        tempBanner.setTextColor(Color.WHITE);
-        tempBanner.setTypeface(null, android.graphics.Typeface.BOLD);
+        tempBanner.setTextColor(Skin.textPrimary());
+        tempBanner.setTypeface(Skin.bodyTypeface(true));
         tempBanner.setGravity(Gravity.CENTER);
         tempBanner.setFocusable(false);
         tempBanner.setVisibility(View.GONE);
-        tempBanner.setBackground(Glass.liquidGlass(this, 16, Glass.VIOLETA));
+        tempBanner.setBackground(Skin.panel(this, 16, true));
         tempBanner.setPadding(Glass.dp(this, 20), Glass.dp(this, 8),
                 Glass.dp(this, 20), Glass.dp(this, 8));
         FrameLayout.LayoutParams bannerLp = new FrameLayout.LayoutParams(
@@ -487,98 +517,274 @@ public class MainActivity extends Activity {
         setContentView(root);
     }
 
+    /** Home limpa: top bar, hardware, Favoritos e a dica do menu. */
+    private View buildHomeScreen() {
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        content.setPadding(sideMargin, Math.round(screenH * 0.028f),
+                sideMargin, Glass.dp(this, 14));
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
+
+        content.addView(buildTopBar());
+        View spacer = new View(this);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        spacer.setFocusable(false);
+        content.addView(spacer);
+        content.addView(buildHardwareStrip());
+        content.addView(buildFavoritesSection());
+
+        TextView hint = new TextView(this);
+        hint.setText(Skin.isNeon()
+                ? "◀ MENU  ·  SEGURE OK PARA OPÇÕES DO APP"
+                : "◀  Menu  ·  Segure OK para opções do app");
+        hint.setTextSize(13);
+        hint.setTextColor(Skin.textSecondary());
+        hint.setTypeface(Skin.monoTypeface(false));
+        if (Skin.isNeon()) hint.setLetterSpacing(0.12f);
+        hint.setFocusable(false);
+        LinearLayout.LayoutParams hintLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        hintLp.topMargin = Glass.dp(this, 6);
+        hintLp.leftMargin = Glass.dp(this, 4);
+        hint.setLayoutParams(hintLp);
+        content.addView(hint);
+        return content;
+    }
+
+    private View buildFavoritesSection() {
+        LinearLayout section = new LinearLayout(this);
+        section.setOrientation(LinearLayout.VERTICAL);
+        section.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        section.setFocusable(false);
+        section.setClipChildren(false);
+
+        if (Skin.isNeon()) {
+            TextView bulbs = new TextView(this);
+            bulbs.setText("•  •  •  •  •  •  •  •  •  •  •  •");
+            bulbs.setTextSize(12);
+            bulbs.setTextColor(Skin.NEON_AMBER);
+            bulbs.setFocusable(false);
+            bulbs.setPadding(Glass.dp(this, 4), 0, 0, Glass.dp(this, 2));
+            section.addView(bulbs);
+        }
+        TextView titleView = sectionTitle(getString(R.string.row_favorites));
+        section.addView(titleView);
+
+        favScroll = new HorizontalScrollView(this);
+        favScroll.setHorizontalScrollBarEnabled(false);
+        favScroll.setFocusable(false);
+        favScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, cardH + Glass.dp(this, 28)));
+        favScroll.setClipToPadding(false);
+        favScroll.setClipChildren(false);
+        favRow = new LinearLayout(this);
+        favRow.setOrientation(LinearLayout.HORIZONTAL);
+        favRow.setFocusable(false);
+        favRow.setClipChildren(false);
+        favRow.setPadding(Glass.dp(this, 20), Glass.dp(this, 14),
+                Glass.dp(this, 20), Glass.dp(this, 14));
+        favScroll.addView(favRow);
+        section.addView(favScroll);
+        return section;
+    }
+
+    private TextView sectionTitle(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(Skin.display(text));
+        tv.setTextSize(Skin.isNeon() ? 21 : 18);
+        tv.setTextColor(Skin.textPrimary());
+        tv.setTypeface(Skin.titleTypeface());
+        if (Skin.isNeon()) tv.setLetterSpacing(0.18f);
+        tv.setIncludeFontPadding(false);
+        tv.setFocusable(false);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(screenH * 0.04f));
+        lp.leftMargin = Glass.dp(this, 4);
+        tv.setLayoutParams(lp);
+        return tv;
+    }
+
     /**
-     * Top bar sem foco: titulo do destaque + resumo discreto a esquerda;
-     * data, relogio e status em pill de vidro a direita. Igual a tela do
-     * Apple TV: o titulo do conteudo em destaque fica em cima, a esquerda.
+     * Tela de grade (Apps ou Recentes): cabecalho + grade rolavel de
+     * 6 colunas sobre um veu escuro (o showcase continua atras, discreto).
      */
+    private View buildGridScreen(int screen) {
+        FrameLayout wrapper = new FrameLayout(this);
+        wrapper.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        wrapper.setBackgroundColor(Skin.screenScrim());
+        wrapper.setVisibility(View.GONE);
+        wrapper.setClipChildren(false);
+
+        LinearLayout content = new LinearLayout(this);
+        content.setOrientation(LinearLayout.VERTICAL);
+        content.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        content.setPadding(sideMargin, Math.round(screenH * 0.035f),
+                sideMargin, Glass.dp(this, 14));
+        content.setClipChildren(false);
+        content.setClipToPadding(false);
+        wrapper.addView(content);
+
+        LinearLayout header = new LinearLayout(this);
+        header.setOrientation(LinearLayout.HORIZONTAL);
+        header.setGravity(Gravity.CENTER_VERTICAL);
+        header.setFocusable(false);
+        content.addView(header);
+
+        LinearLayout titles = new LinearLayout(this);
+        titles.setOrientation(LinearLayout.VERTICAL);
+        titles.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        titles.setFocusable(false);
+        header.addView(titles);
+
+        TextView title = new TextView(this);
+        title.setText(Skin.display(screen == SCREEN_APPS ? "Apps" : "Recentes"));
+        title.setTextSize(Skin.isNeon() ? 40 : 34);
+        title.setTextColor(Skin.textPrimary());
+        title.setTypeface(Skin.titleTypeface());
+        if (Skin.isNeon()) title.setLetterSpacing(0.14f);
+        title.setFocusable(false);
+        titles.addView(title);
+
+        TextView subtitle = new TextView(this);
+        subtitle.setTextSize(15);
+        subtitle.setTextColor(Skin.textSecondary());
+        subtitle.setTypeface(Skin.monoTypeface(false));
+        subtitle.setFocusable(false);
+        titles.addView(subtitle);
+        if (screen == SCREEN_APPS) appsSubtitle = subtitle;
+        else recentsSubtitle = subtitle;
+
+        TextView hint = new TextView(this);
+        hint.setText(Skin.isNeon()
+                ? "◀ MENU  ·  VOLTAR = INÍCIO  ·  SEGURE OK = OPÇÕES"
+                : "◀ Menu  ·  VOLTAR volta ao Início  ·  Segure OK p/ opções");
+        hint.setTextSize(13);
+        hint.setTextColor(Skin.textSecondary());
+        hint.setTypeface(Skin.monoTypeface(false));
+        hint.setFocusable(false);
+        header.addView(hint);
+
+        ScrollView scroll = new ScrollView(this);
+        scroll.setFocusable(false);
+        scroll.setVerticalScrollBarEnabled(true);
+        scroll.setScrollbarFadingEnabled(false);
+        LinearLayout.LayoutParams scrollLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f);
+        scrollLp.topMargin = Glass.dp(this, 14);
+        scroll.setLayoutParams(scrollLp);
+        scroll.setClipToPadding(false);
+        scroll.setClipChildren(false);
+        content.addView(scroll);
+
+        LinearLayout grid = new LinearLayout(this);
+        grid.setOrientation(LinearLayout.VERTICAL);
+        grid.setFocusable(false);
+        grid.setClipChildren(false);
+        grid.setPadding(Glass.dp(this, 20), Glass.dp(this, 14),
+                Glass.dp(this, 20), Glass.dp(this, 14));
+        scroll.addView(grid, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        if (screen == SCREEN_APPS) {
+            appsGrid = grid;
+            appsScrollView = scroll;
+        } else {
+            recentsGrid = grid;
+            recentsScrollView = scroll;
+        }
+        return wrapper;
+    }
+
+    /** Top bar: destaque do showcase a esquerda; clima/data/relogio a direita. */
     private View buildTopBar() {
         LinearLayout bar = new LinearLayout(this);
         bar.setOrientation(LinearLayout.HORIZONTAL);
         bar.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        bar.setLayoutParams(lp);
+        bar.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         bar.setFocusable(false);
 
-        // Titulo do destaque em caixa alta com tracking, e o resumo de
-        // 1 linha em texto pequeno e discreto logo abaixo.
         LinearLayout titles = new LinearLayout(this);
         titles.setOrientation(LinearLayout.VERTICAL);
         titles.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams titlesLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
-        titles.setLayoutParams(titlesLp);
+        titles.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         titles.setFocusable(false);
         bar.addView(titles);
 
+        // Letreiro: "EM CARTAZ" com lampadinhas sobre o titulo do filme.
+        showcaseEyebrow = new TextView(this);
+        showcaseEyebrow.setText("• ★ EM CARTAZ ★ •");
+        showcaseEyebrow.setTextSize(14);
+        showcaseEyebrow.setTextColor(Skin.NEON_AMBER);
+        showcaseEyebrow.setTypeface(Skin.monoTypeface(true));
+        showcaseEyebrow.setLetterSpacing(0.3f);
+        showcaseEyebrow.setFocusable(false);
+        showcaseEyebrow.setVisibility(Skin.isNeon() ? View.VISIBLE : View.GONE);
+        titles.addView(showcaseEyebrow);
+
         showcaseTitle = new TextView(this);
-        showcaseTitle.setTextSize(40);
-        showcaseTitle.setTextColor(Color.WHITE);
-        showcaseTitle.setTypeface(null, android.graphics.Typeface.BOLD);
+        showcaseTitle.setTextSize(Skin.isNeon() ? 46 : 40);
+        showcaseTitle.setTextColor(Skin.isNeon() ? Skin.NEON_AMBER : Color.WHITE);
+        showcaseTitle.setTypeface(Skin.titleTypeface());
         showcaseTitle.setLetterSpacing(0.14f);
         showcaseTitle.setSingleLine(true);
         showcaseTitle.setEllipsize(TextUtils.TruncateAt.END);
         showcaseTitle.setFocusable(false);
-        showcaseTitle.setShadowLayer(Glass.dp(this, 4), 0, Glass.dp(this, 2), 0x99000000);
+        showcaseTitle.setShadowLayer(Glass.dp(this, Skin.isNeon() ? 6 : 4), 0,
+                Glass.dp(this, 2),
+                Skin.isNeon() ? Skin.withAlpha(Skin.NEON_MAGENTA, 160) : 0x99000000);
         titles.addView(showcaseTitle);
 
         showcaseSummary = new TextView(this);
         showcaseSummary.setTextSize(15);
-        showcaseSummary.setTextColor(0xB3FFFFFF);
+        showcaseSummary.setTextColor(Skin.textSecondary());
+        showcaseSummary.setTypeface(Skin.bodyTypeface(false));
         showcaseSummary.setSingleLine(true);
         showcaseSummary.setEllipsize(TextUtils.TruncateAt.END);
         showcaseSummary.setFocusable(false);
         showcaseSummary.setShadowLayer(Glass.dp(this, 3), 0, Glass.dp(this, 1), 0x99000000);
         titles.addView(showcaseSummary);
 
-        // Pill de vidro com data, relogio e status (Liquid Glass na top bar).
         LinearLayout chip = new LinearLayout(this);
         chip.setOrientation(LinearLayout.HORIZONTAL);
         chip.setGravity(Gravity.CENTER_VERTICAL);
-        chip.setBackground(Glass.liquidGlass(this, 18, Glass.NEUTRO));
+        chip.setBackground(Skin.chipPanel(this));
         chip.setFocusable(false);
-        chip.setPadding(Glass.dp(this, 16), Glass.dp(this, 4),
-                Glass.dp(this, 16), Glass.dp(this, 4));
+        chip.setPadding(Glass.dp(this, 16), Glass.dp(this, 6),
+                Glass.dp(this, 16), Glass.dp(this, 6));
         bar.addView(chip);
 
-        weatherView = new TextView(this);
-        weatherView.setTextSize(16);
-        weatherView.setTextColor(0xCCFFFFFF);
-        weatherView.setFocusable(false);
+        weatherView = chipText(16, Skin.textSecondary(), false);
         weatherView.setVisibility(View.GONE);
-        weatherView.setPadding(0, 0, Glass.dp(this, 16), 0);
         chip.addView(weatherView);
-
-        timerChipView = new TextView(this);
-        timerChipView.setTextSize(16);
-        timerChipView.setTextColor(0xFFFBBF24);
-        timerChipView.setTypeface(null, android.graphics.Typeface.BOLD);
-        timerChipView.setFocusable(false);
+        timerChipView = chipText(16, 0xFFFBBF24, true);
         timerChipView.setVisibility(View.GONE);
-        timerChipView.setPadding(0, 0, Glass.dp(this, 16), 0);
         chip.addView(timerChipView);
-
-        dateView = new TextView(this);
-        dateView.setTextSize(16);
-        dateView.setTextColor(0xCCFFFFFF);
-        dateView.setFocusable(false);
-        dateView.setPadding(0, 0, Glass.dp(this, 16), 0);
+        dateView = chipText(16, Skin.textSecondary(), false);
         chip.addView(dateView);
 
         TextClock clock = new TextClock(this);
         clock.setFormat12Hour("HH:mm");
         clock.setFormat24Hour("HH:mm");
         clock.setTextSize(20);
-        clock.setTextColor(Color.WHITE);
-        clock.setTypeface(null, android.graphics.Typeface.BOLD);
+        clock.setTextColor(Skin.isNeon() ? Skin.NEON_AMBER : Color.WHITE);
+        clock.setTypeface(Skin.monoTypeface(true));
         clock.setFocusable(false);
         clock.setPadding(0, 0, Glass.dp(this, 16), 0);
         chip.addView(clock);
 
         wifiIcon = new ImageView(this);
         wifiIcon.setImageResource(R.drawable.ic_wifi);
-        wifiIcon.setColorFilter(Color.WHITE);
+        wifiIcon.setColorFilter(Skin.isNeon() ? Skin.NEON_CYAN : Color.WHITE);
         wifiIcon.setFocusable(false);
         LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(
                 Glass.dp(this, 26), Glass.dp(this, 26));
@@ -588,25 +794,31 @@ public class MainActivity extends Activity {
 
         btIcon = new ImageView(this);
         btIcon.setImageResource(R.drawable.ic_bluetooth);
-        btIcon.setColorFilter(Color.WHITE);
+        btIcon.setColorFilter(Skin.isNeon() ? Skin.NEON_CYAN : Color.WHITE);
         btIcon.setFocusable(false);
         btIcon.setLayoutParams(new LinearLayout.LayoutParams(
                 Glass.dp(this, 26), Glass.dp(this, 26)));
         chip.addView(btIcon);
-
         return bar;
     }
 
-    /** Faixa fina de indicadores de hardware acima das fileiras. */
+    private TextView chipText(int sizeSp, int color, boolean bold) {
+        TextView tv = new TextView(this);
+        tv.setTextSize(sizeSp);
+        tv.setTextColor(color);
+        tv.setTypeface(Skin.monoTypeface(bold));
+        tv.setFocusable(false);
+        tv.setPadding(0, 0, Glass.dp(this, 16), 0);
+        return tv;
+    }
+
     private View buildHardwareStrip() {
         LinearLayout strip = new LinearLayout(this);
         strip.setOrientation(LinearLayout.HORIZONTAL);
         strip.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.round(screenH * 0.03f));
-        strip.setLayoutParams(lp);
+        strip.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, Math.round(screenH * 0.03f)));
         strip.setFocusable(false);
-
         hwTemp = addHwLabel(strip, "Temp —");
         hwCpu = addHwLabel(strip, "CPU —");
         hwRam = addHwLabel(strip, "RAM —");
@@ -617,9 +829,11 @@ public class MainActivity extends Activity {
 
     private TextView addHwLabel(LinearLayout parent, String text) {
         TextView tv = new TextView(this);
-        tv.setText(text);
+        tv.setText(Skin.isNeon() ? text.toUpperCase(Locale.ROOT) : text);
         tv.setTextSize(14);
-        tv.setTextColor(0xCCFFFFFF);
+        tv.setTextColor(Skin.isNeon() ? Skin.withAlpha(Skin.NEON_CYAN, 200)
+                : 0xCCFFFFFF);
+        tv.setTypeface(Skin.monoTypeface(false));
         tv.setFocusable(false);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -629,542 +843,419 @@ public class MainActivity extends Activity {
         return tv;
     }
 
-    /** Uma fileira: titulo + HorizontalScrollView com os cards. */
-    private View buildRowSection(String title, int kind) {
-        LinearLayout section = new LinearLayout(this);
-        section.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.topMargin = Math.round(screenH * 0.006f);
-        section.setLayoutParams(lp);
-        section.setFocusable(false);
+    // ---------------------------------------------------------- menu lateral
 
-        TextView titleView = new TextView(this);
-        titleView.setText(title);
-        titleView.setTextSize(18);
-        titleView.setTextColor(0xE6FFFFFF);
-        titleView.setTypeface(null, android.graphics.Typeface.BOLD);
-        titleView.setIncludeFontPadding(false);
-        titleView.setFocusable(false);
-        LinearLayout.LayoutParams titleLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, Math.round(screenH * 0.04f));
-        titleLp.leftMargin = Glass.dp(this, 4);
-        titleView.setLayoutParams(titleLp);
-        section.addView(titleView);
-        section.setClipChildren(false);
+    /** Aba discreta na borda esquerda indicando o menu escondido. */
+    private View buildSideHandle() {
+        TextView handle = new TextView(this);
+        handle.setText("◀");
+        handle.setTextSize(16);
+        handle.setTextColor(Skin.isNeon() ? Skin.NEON_AMBER : 0xCCFFFFFF);
+        handle.setGravity(Gravity.CENTER);
+        handle.setFocusable(false);
+        handle.setBackground(Skin.panel(this, 12, false));
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(
+                Math.round(screenW * 0.017f), Math.round(screenH * 0.09f));
+        lp.gravity = Gravity.LEFT | Gravity.CENTER_VERTICAL;
+        lp.leftMargin = Glass.dp(this, 6);
+        handle.setLayoutParams(lp);
+        return handle;
+    }
 
-        HorizontalScrollView scroll = new HorizontalScrollView(this);
-        scroll.setHorizontalScrollBarEnabled(false);
-        scroll.setFocusable(false);
-        int rowH = kind == 3 ? Glass.dp(this, 56) : cardH;
-        scroll.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, rowH + Glass.dp(this, 28)));
-        // v1.0.7: nada corta o anel de foco do card: o scroll e a
-        // fileira nao clipam, e a fileira tem 20dp de folga nas laterais
-        // para o anel e a sombra do card da borda nao sairem da tela.
-        // v1.0.10: folga vertical nos DOIS lados (14dp em cima e embaixo):
-        // o anel + a sombra do card focado precisam de folga; com so 6dp
-        // a borda de cima/baixo do card ficava a 2px do limite do scroll
-        // e o anel era cortado. A altura do scroll cresceu junto
-        // (cardH + 28dp) para a folga caber dentro dele, sem invadir o
-        // titulo da fileira nem a fileira vizinha.
-        scroll.setClipToPadding(false);
-        scroll.setClipChildren(false);
-        LinearLayout row = new LinearLayout(this);
-        row.setOrientation(LinearLayout.HORIZONTAL);
-        row.setFocusable(false);
-        row.setClipChildren(false);
-        // Folga em cima/embaixo: o anel e a sombra do card focado
-        // precisam de folga para nao invadir o titulo da fileira (a
-        // folga fica dentro do scroll, entao a altura total da tela
-        // nao muda).
-        row.setPadding(Glass.dp(this, 20), Glass.dp(this, 14),
-                Glass.dp(this, 20), Glass.dp(this, 14));
-        scroll.addView(row);
-        section.addView(scroll);
+    private static final int MENU_HOME = 0;
+    private static final int MENU_SEARCH = 1;
+    private static final int MENU_RECENTS = 2;
+    private static final int MENU_APPS = 3;
+    private static final int MENU_TIMER = 4;
+    private static final int MENU_CONTROLLER = 5;
+    private static final int MENU_SKINS = 6;
+    private static final int MENU_SETTINGS = 7;
 
-        if (kind == 0) {
-            favScroll = scroll;
-            favRow = row;
-        } else if (kind == 3) {
-            recentsScroll = scroll;
-            recentsRow = row;
-        } else {
-            appsScroll = scroll;
-            appsRow = row;
+    private FrameLayout buildSideMenu() {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        overlay.setVisibility(View.GONE);
+        overlay.setFocusable(false);
+
+        // Veu leve sobre o resto da tela (o menu e o foco, nao um modal pesado).
+        View veil = new View(this);
+        veil.setBackgroundColor(Skin.isNeon() ? 0x59070510 : 0x40050710);
+        veil.setFocusable(false);
+        veil.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        overlay.addView(veil);
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(Skin.marqueePanel(this, Skin.isNeon() ? 10 : 28));
+        int panelW = sidePanelW;
+        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
+                panelW, ViewGroup.LayoutParams.MATCH_PARENT);
+        panelLp.gravity = Gravity.LEFT;
+        panelLp.leftMargin = Glass.dp(this, 18);
+        panelLp.topMargin = Glass.dp(this, 18);
+        panelLp.bottomMargin = Glass.dp(this, 18);
+        panel.setLayoutParams(panelLp);
+        panel.setPadding(Glass.dp(this, 22), Glass.dp(this, Skin.isNeon() ? 30 : 24),
+                Glass.dp(this, 22), Glass.dp(this, 20));
+        panel.setClipChildren(false);
+        overlay.addView(panel);
+        overlay.setTag(panel);
+
+        TextView brand = new TextView(this);
+        brand.setText(Skin.isNeon() ? "LIL TV" : "Lil TV");
+        brand.setTextSize(Skin.isNeon() ? 38 : 30);
+        brand.setTextColor(Skin.isNeon() ? Skin.NEON_AMBER : Color.WHITE);
+        brand.setTypeface(Skin.titleTypeface());
+        if (Skin.isNeon()) brand.setLetterSpacing(0.2f);
+        brand.setFocusable(false);
+        panel.addView(brand);
+
+        TextView brandSub = new TextView(this);
+        brandSub.setText(Skin.isNeon()
+                ? "★ CINEMA EM CASA ★" : "Skin: " + Skin.name());
+        brandSub.setTextSize(13);
+        brandSub.setTextColor(Skin.textSecondary());
+        brandSub.setTypeface(Skin.monoTypeface(false));
+        if (Skin.isNeon()) brandSub.setLetterSpacing(0.18f);
+        brandSub.setFocusable(false);
+        brandSub.setPadding(0, Glass.dp(this, 2), 0, Glass.dp(this, 20));
+        panel.addView(brandSub);
+
+        Object[][] items = {
+                {MENU_HOME, R.drawable.ic_home, "Início"},
+                {MENU_SEARCH, R.drawable.ic_search, "Buscar"},
+                {MENU_RECENTS, R.drawable.ic_history, "Recentes"},
+                {MENU_APPS, R.drawable.ic_apps, "Apps"},
+                {MENU_TIMER, R.drawable.ic_timer, "Timer e tela"},
+                {MENU_CONTROLLER, R.drawable.ic_controller, "Lil Controller"},
+                {MENU_SKINS, R.drawable.ic_palette, "Skins"},
+                {MENU_SETTINGS, R.drawable.ic_settings, "Ajustes"},
+        };
+        for (Object[] item : items) {
+            View v = sideMenuItem((Integer) item[0], (Integer) item[1],
+                    (String) item[2]);
+            panel.addView(v);
+            sideMenuItems.add(v);
         }
-        return section;
+        for (int i = 0; i < sideMenuItems.size(); i++) {
+            View v = sideMenuItems.get(i);
+            v.setNextFocusUpId(i == 0 ? v.getId()
+                    : sideMenuItems.get(i - 1).getId());
+            v.setNextFocusDownId(i == sideMenuItems.size() - 1 ? v.getId()
+                    : sideMenuItems.get(i + 1).getId());
+            v.setNextFocusLeftId(v.getId());
+            v.setNextFocusRightId(v.getId());
+        }
+
+        View spacer = new View(this);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(1, 0, 1f));
+        spacer.setFocusable(false);
+        panel.addView(spacer);
+
+        TextView foot = new TextView(this);
+        foot.setText(Skin.isNeon()
+                ? "▶ OU VOLTAR FECHA" : "▶ ou VOLTAR fecha o menu");
+        foot.setTextSize(12);
+        foot.setTextColor(Skin.textSecondary());
+        foot.setTypeface(Skin.monoTypeface(false));
+        foot.setFocusable(false);
+        panel.addView(foot);
+        return overlay;
     }
 
-    /** Dock de vidro flutuante embaixo, com itens que funcionam de verdade. */
-    private View buildDock() {
-        FrameLayout wrapper = new FrameLayout(this);
-        LinearLayout.LayoutParams wlp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Math.round(screenH * 0.105f));
-        wlp.topMargin = Math.round(screenH * 0.01f);
-        wrapper.setLayoutParams(wlp);
-        wrapper.setFocusable(false);
-        // v1.0.10: o anel de foco e a sombra do item nao podem ser
-        // cortados pelo dock.
-        wrapper.setClipChildren(false);
-
-        LinearLayout dock = new LinearLayout(this);
-        dock.setOrientation(LinearLayout.HORIZONTAL);
-        dock.setGravity(Gravity.CENTER);
-        dock.setBackground(Glass.liquidGlass(this, 28, Glass.FRIO));
-        dock.setClipChildren(false);
-        FrameLayout.LayoutParams dlp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT);
-        dlp.gravity = Gravity.CENTER;
-        dock.setLayoutParams(dlp);
-        dock.setPadding(Glass.dp(this, 12), Glass.dp(this, 4),
-                Glass.dp(this, 12), Glass.dp(this, 4));
-        wrapper.addView(dock);
-
-        dockItems.add(addDockItem(dock, R.drawable.ic_search, R.string.dock_search,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        showSearch();
-                    }
-                }));
-        dockItems.add(addDockItem(dock, R.drawable.ic_wifi, R.string.dock_wifi,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        openSettings(Settings.ACTION_WIFI_SETTINGS);
-                    }
-                }));
-        dockItems.add(addDockItem(dock, R.drawable.ic_bluetooth, R.string.dock_bluetooth,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        openSettings(Settings.ACTION_BLUETOOTH_SETTINGS);
-                    }
-                }));
-        dockItems.add(addDockItem(dock, R.drawable.ic_settings, R.string.dock_settings,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        openSettings(Settings.ACTION_SETTINGS);
-                    }
-                }));
-        dockItems.add(addDockItem(dock, R.drawable.ic_apps, R.string.dock_apps,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        focusFirstApp();
-                    }
-                }));
-        dockItems.add(addDockItem(dock, R.drawable.ic_timer, R.string.dock_timer,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        showTimerMenu();
-                    }
-                }));
-        dockItems.add(addDockItem(dock, R.drawable.ic_controller, R.string.dock_controller,
-                new Runnable() {
-                    @Override
-                    public void run() {
-                        showControllerTutorial();
-                    }
-                }));
-        return wrapper;
-    }
-
-    private View addDockItem(LinearLayout dock, int iconRes, int labelRes, final Runnable action) {
+    private View sideMenuItem(final int action, int iconRes, final String label) {
         LinearLayout item = new LinearLayout(this);
-        item.setOrientation(LinearLayout.VERTICAL);
-        item.setGravity(Gravity.CENTER);
+        item.setOrientation(LinearLayout.HORIZONTAL);
+        item.setGravity(Gravity.CENTER_VERTICAL);
         item.setId(View.generateViewId());
         item.setFocusable(true);
         item.setFocusableInTouchMode(true);
+        item.setTag(action);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                Glass.dp(this, 110), ViewGroup.LayoutParams.MATCH_PARENT);
-        lp.leftMargin = Glass.dp(this, 4);
-        lp.rightMargin = Glass.dp(this, 4);
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                Math.max(Glass.dp(this, 40), Math.round(screenH * 0.072f)));
+        lp.bottomMargin = Glass.dp(this, 4);
         item.setLayoutParams(lp);
-        item.setPadding(Glass.dp(this, 8), Glass.dp(this, 2),
-                Glass.dp(this, 8), Glass.dp(this, 2));
+        item.setPadding(Glass.dp(this, 16), 0, Glass.dp(this, 16), 0);
 
-        ImageView icon = new ImageView(this);
+        final TextView marker = new TextView(this);
+        marker.setText(Skin.isNeon() ? "  " : "");
+        marker.setTextSize(16);
+        marker.setTextColor(Skin.NEON_MAGENTA);
+        marker.setTypeface(Skin.monoTypeface(true));
+        marker.setFocusable(false);
+        item.addView(marker);
+
+        final ImageView icon = new ImageView(this);
         icon.setImageResource(iconRes);
-        icon.setColorFilter(Color.WHITE);
+        icon.setColorFilter(Skin.isNeon() ? Skin.NEON_CYAN : Color.WHITE);
         icon.setFocusable(false);
         LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(
                 Glass.dp(this, 26), Glass.dp(this, 26));
+        iconLp.rightMargin = Glass.dp(this, 14);
         icon.setLayoutParams(iconLp);
         item.addView(icon);
 
-        TextView label = new TextView(this);
-        label.setText(labelRes);
-        label.setTextSize(12);
-        label.setTextColor(Color.WHITE);
-        label.setGravity(Gravity.CENTER);
-        label.setSingleLine(true);
-        label.setEllipsize(TextUtils.TruncateAt.END);
-        label.setFocusable(false);
-        item.addView(label);
+        final TextView text = new TextView(this);
+        text.setText(Skin.display(label));
+        text.setTextSize(Skin.isNeon() ? 21 : 19);
+        text.setTextColor(Skin.textPrimary());
+        text.setTypeface(Skin.bodyTypeface(true));
+        if (Skin.isNeon()) text.setLetterSpacing(0.1f);
+        text.setSingleLine(true);
+        text.setFocusable(false);
+        item.addView(text);
 
-        final int col = dockItems.size(); // indice da coluna, p/ fiacao do D-pad
         item.setOnFocusChangeListener(new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(View v, boolean hasFocus) {
-                // v1.0.10: o foco NAO usa escala. Neste aparelho a escala
-                // de View nao e aplicada na vertical (provado por logcat +
-                // pixels: scale=1.12,1.12, mas o item ficava sem crescer
-                // em altura e o anel perdia as bordas de cima/embaixo).
-                // O foco e so o vidro focado (anel branco) + elevacao.
                 v.setBackground(hasFocus
-                        ? Glass.liquidGlassFocused(MainActivity.this, 14, Glass.FRIO)
+                        ? Skin.panel(MainActivity.this, Skin.isNeon() ? 8 : 16, true)
                         : null);
-                if (hasFocus) {
-                    v.setElevation(Glass.dp(MainActivity.this, 8));
-                    // Guarda onde o foco esta, p/ o onResume restaurar depois do buildRows.
-                    if (focusRestored && !rebuilding) {
-                        lastFocusRow = 2;
-                        lastFocusIndex = col;
-                        lastFocusPkg = null;
-                    }
-                } else {
-                    v.setElevation(0);
-                }
+                v.setElevation(hasFocus ? Glass.dp(MainActivity.this, 8) : 0);
+                marker.setText(Skin.isNeon() ? (hasFocus ? "▶ " : "  ") : "");
+                text.setTextColor(hasFocus && Skin.isNeon()
+                        ? Skin.NEON_AMBER : Skin.textPrimary());
+                icon.setColorFilter(hasFocus && Skin.isNeon()
+                        ? Skin.NEON_MAGENTA
+                        : Skin.isNeon() ? Skin.NEON_CYAN : Color.WHITE);
             }
         });
         item.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                try {
-                    action.run();
-                } catch (Exception e) {
-                    Toast.makeText(MainActivity.this,
-                            R.string.cannot_open, Toast.LENGTH_SHORT).show();
-                }
+                onSideMenuAction(action);
             }
         });
-        dock.addView(item);
         return item;
     }
 
-
-    // ------------------------------------------------- tutorial Lil Controller
-
-    /**
-     * Overlay tutorial (v1.0.11): explica o Lil Controller (controle pelo
-     * celular) e mostra o QR que baixa o APK da release mais recente no
-     * GitHub. BACK ou o botao Fechar voltam ao launcher, com o foco de
-     * volta no item do dock.
-     */
-    private void showControllerTutorial() {
-        if (tutorialOverlay == null) {
-            tutorialOverlay = buildControllerTutorial();
-            root.addView(tutorialOverlay);
+    private void openSideMenu() {
+        if (sideMenuOpen) return;
+        preMenuFocus = getCurrentFocus();
+        sideMenuOpen = true;
+        sideMenu.setVisibility(View.VISIBLE);
+        sideMenu.bringToFront();
+        if (nightView != null && nightView.getVisibility() == View.VISIBLE) {
+            nightView.bringToFront();
+            sideMenu.bringToFront();
         }
-        tutorialOverlay.setVisibility(View.VISIBLE);
-        tutorialOverlay.bringToFront();
-        if (tutorialScroll != null) tutorialScroll.scrollTo(0, 0);
-        // Menu: o foco comeca no primeiro passo; D-pad para baixo desce
-        // pelos passos (a lista rola junto) ate o botao Fechar.
-        final View first = tutorialFirstStep != null
-                ? tutorialFirstStep : tutorialCloseBtn;
-        if (first != null) {
-            first.post(new Runnable() {
-                @Override
-                public void run() {
-                    first.requestFocus();
-                }
-            });
-        }
-    }
-
-    private void hideControllerTutorial() {
-        if (tutorialOverlay != null) tutorialOverlay.setVisibility(View.GONE);
-        if (!dockItems.isEmpty()) {
-            dockItems.get(dockItems.size() - 1).requestFocus();
-        }
-    }
-
-    /** Um passo do tutorial como item de menu focavel (vidro no foco). */
-    private TextView tutorialStep(String text) {
-        TextView tv = new TextView(this);
-        tv.setText(text);
-        tv.setTextSize(18);
-        tv.setLineSpacing(0, 1.15f);
-        tv.setTextColor(Color.WHITE);
-        tv.setFocusable(true);
-        tv.setFocusableInTouchMode(true);
-        tv.setId(View.generateViewId());
-        tv.setPadding(Glass.dp(this, 18), Glass.dp(this, 12),
-                Glass.dp(this, 18), Glass.dp(this, 12));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = Glass.dp(this, 8);
-        tv.setLayoutParams(lp);
-        tv.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+        View panel = (View) sideMenu.getTag();
+        panel.setTranslationX(-sidePanelW - Glass.dp(this, 40));
+        panel.animate().translationX(0).setDuration(220)
+                .setInterpolator(new DecelerateInterpolator()).start();
+        // Foco no item da tela atual.
+        int index = currentScreen == SCREEN_APPS ? MENU_APPS
+                : currentScreen == SCREEN_RECENTS ? MENU_RECENTS : MENU_HOME;
+        final View target = sideMenuItems.get(index);
+        target.post(new Runnable() {
             @Override
-            public void onFocusChange(View v, boolean hasFocus) {
-                v.setBackground(hasFocus
-                        ? Glass.liquidGlassFocused(MainActivity.this, 14, Glass.FRIO)
-                        : Glass.liquidGlass(MainActivity.this, 14, Glass.FRIO));
-                if (hasFocus) v.setElevation(Glass.dp(MainActivity.this, 6));
-                else v.setElevation(0);
+            public void run() {
+                target.requestFocus();
             }
         });
-        tv.setBackground(Glass.liquidGlass(this, 14, Glass.FRIO));
-        return tv;
     }
 
-    private FrameLayout buildControllerTutorial() {
-        FrameLayout overlay = new FrameLayout(this);
-        overlay.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        overlay.setBackgroundColor(0xE6050710);
-        overlay.setVisibility(View.GONE);
-
-        // Painel maior e com margem segura: nada encosta nas bordas.
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.HORIZONTAL);
-        panel.setBackground(Glass.liquidGlass(this, 28, Glass.FRIO));
-        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
-                Math.round(screenW * 0.86f), Math.round(screenH * 0.88f));
-        panelLp.gravity = Gravity.CENTER;
-        panel.setLayoutParams(panelLp);
-        panel.setPadding(Glass.dp(this, 36), Glass.dp(this, 22),
-                Glass.dp(this, 36), Glass.dp(this, 22));
-        overlay.addView(panel);
-
-        // Coluna esquerda: titulo fixo + passos em lista rolavel (menu).
-        LinearLayout left = new LinearLayout(this);
-        left.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-        leftLp.rightMargin = Glass.dp(this, 36);
-        left.setLayoutParams(leftLp);
-        panel.addView(left);
-
-        TextView title = new TextView(this);
-        title.setText("Lil Controller");
-        title.setTextSize(34);
-        title.setTextColor(Color.WHITE);
-        title.setTypeface(null, android.graphics.Typeface.BOLD);
-        title.setFocusable(false);
-        left.addView(title);
-
-        TextView subtitle = new TextView(this);
-        subtitle.setText("Controle o projetor pelo celular: D-pad, mídia, "
-                + "teclado e atalhos, sem precisar do controle físico. "
-                + "Use o D-pad para descer pelos passos.");
-        subtitle.setTextSize(17);
-        subtitle.setLineSpacing(0, 1.15f);
-        subtitle.setTextColor(0xCCFFFFFF);
-        subtitle.setFocusable(false);
-        subtitle.setPadding(0, Glass.dp(this, 8), 0, Glass.dp(this, 16));
-        left.addView(subtitle);
-
-        tutorialScroll = new ScrollView(this);
-        tutorialScroll.setFocusable(false);
-        tutorialScroll.setVerticalScrollBarEnabled(true);
-        tutorialScroll.setScrollbarFadingEnabled(false);
-        tutorialScroll.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        left.addView(tutorialScroll);
-
-        LinearLayout stepsBox = new LinearLayout(this);
-        stepsBox.setOrientation(LinearLayout.VERTICAL);
-        stepsBox.setPadding(0, Glass.dp(this, 4), Glass.dp(this, 14),
-                Glass.dp(this, 4));
-        tutorialScroll.addView(stepsBox, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-
-        String[] steps = {
-                "1. Aponte a câmera do celular para o QR code ao lado "
-                        + "(ou digite o endereço escrito abaixo dele).",
-                "2. Toque no link e baixe o arquivo LilController.apk.",
-                "3. Abra o arquivo e permita a instalação (se o Android "
-                        + "perguntar, toque em \u201cInstalar mesmo assim\u201d).",
-                "4. Abra o Lil Controller com o celular na mesma rede "
-                        + "Wi-Fi do projetor — ele conecta sozinho.",
-                "5. Use o D-pad, os botões de mídia e o teclado do celular "
-                        + "para comandar a Lil TV.",
-                "Pronto! Para fechar esta tela, desça até o botão Fechar "
-                        + "ou pressione VOLTAR no controle.",
-        };
-        final List<TextView> stepViews = new ArrayList<>();
-        for (String step : steps) {
-            TextView tv = tutorialStep(step);
-            stepsBox.addView(tv);
-            stepViews.add(tv);
+    private void closeSideMenu(final boolean returnFocus) {
+        if (!sideMenuOpen) return;
+        sideMenuOpen = false;
+        final View panel = (View) sideMenu.getTag();
+        panel.animate().translationX(-sidePanelW - Glass.dp(this, 40))
+                .setDuration(200)
+                .setInterpolator(new DecelerateInterpolator())
+                .withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        sideMenu.setVisibility(View.GONE);
+                        panel.setTranslationX(0);
+                    }
+                }).start();
+        if (returnFocus) {
+            View target = preMenuFocus != null && preMenuFocus.isShown()
+                    ? preMenuFocus : firstViewOf(currentScreen);
+            if (target != null) target.requestFocus();
         }
-        tutorialFirstStep = stepViews.get(0);
-
-        // Coluna do QR: codigo + link escrito + Fechar, tudo cabendo
-        // inteiro na altura do painel (QR menor que na v1.0.11).
-        LinearLayout qrCol = new LinearLayout(this);
-        qrCol.setOrientation(LinearLayout.VERTICAL);
-        qrCol.setGravity(Gravity.CENTER_HORIZONTAL);
-        qrCol.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-        panel.addView(qrCol);
-
-        FrameLayout qrCard = new FrameLayout(this);
-        qrCard.setBackground(Glass.liquidGlass(this, 20, Glass.NEUTRO));
-        int qrSize = Math.round(screenH * 0.33f);
-        qrCard.setLayoutParams(new LinearLayout.LayoutParams(qrSize, qrSize));
-        qrCard.setPadding(Glass.dp(this, 14), Glass.dp(this, 14),
-                Glass.dp(this, 14), Glass.dp(this, 14));
-        ImageView qr = new ImageView(this);
-        qr.setImageResource(R.drawable.qr_lil_controller);
-        qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
-        qr.setFocusable(false);
-        qrCard.addView(qr, new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
-        qrCol.addView(qrCard);
-
-        TextView qrLabel = new TextView(this);
-        qrLabel.setText("Aponte a câmera do celular");
-        qrLabel.setTextSize(16);
-        qrLabel.setTextColor(0xCCFFFFFF);
-        qrLabel.setGravity(Gravity.CENTER);
-        qrLabel.setFocusable(false);
-        qrLabel.setPadding(0, Glass.dp(this, 8), 0, Glass.dp(this, 10));
-        qrCol.addView(qrLabel);
-
-        // Link escrito p/ quem nao tem camera (pedido do Roberth).
-        TextView linkHint = new TextView(this);
-        linkHint.setText("Sem câmera? Digite este endereço\n"
-                + "no navegador do celular:");
-        linkHint.setTextSize(15);
-        linkHint.setLineSpacing(0, 1.15f);
-        linkHint.setTextColor(0xCCFFFFFF);
-        linkHint.setGravity(Gravity.CENTER);
-        linkHint.setFocusable(false);
-        qrCol.addView(linkHint);
-
-        TextView link = new TextView(this);
-        link.setText("github.com/robyy2k/\nlil-tv/releases");
-        link.setTextSize(19);
-        link.setLineSpacing(0, 1.15f);
-        link.setTextColor(0xFF7DD3FC);
-        link.setTypeface(null, android.graphics.Typeface.BOLD);
-        link.setGravity(Gravity.CENTER);
-        link.setFocusable(false);
-        link.setPadding(Glass.dp(this, 16), Glass.dp(this, 8),
-                Glass.dp(this, 16), Glass.dp(this, 8));
-        link.setBackground(Glass.liquidGlass(this, 14, Glass.FRIO));
-        LinearLayout.LayoutParams linkLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.WRAP_CONTENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        linkLp.topMargin = Glass.dp(this, 8);
-        linkLp.bottomMargin = Glass.dp(this, 10);
-        link.setLayoutParams(linkLp);
-        qrCol.addView(link);
-
-        // Espaco flexivel empurra o Fechar para a base da coluna,
-        // sempre inteiro e visivel.
-        View spacer = new View(this);
-        spacer.setLayoutParams(new LinearLayout.LayoutParams(
-                1, 0, 1f));
-        qrCol.addView(spacer);
-
-        TextView close = new TextView(this);
-        close.setText("Fechar");
-        close.setTextSize(18);
-        close.setTextColor(Color.WHITE);
-        close.setTypeface(null, android.graphics.Typeface.BOLD);
-        close.setGravity(Gravity.CENTER);
-        close.setFocusable(true);
-        close.setFocusableInTouchMode(true);
-        close.setId(View.generateViewId());
-        close.setPadding(Glass.dp(this, 44), Glass.dp(this, 11),
-                Glass.dp(this, 44), Glass.dp(this, 11));
-        close.setBackground(Glass.liquidGlass(this, 14, Glass.FRIO));
-        close.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            @Override
-            public void onFocusChange(View v, boolean hasFocus) {
-                v.setBackground(hasFocus
-                        ? Glass.liquidGlassFocused(MainActivity.this, 14, Glass.FRIO)
-                        : Glass.liquidGlass(MainActivity.this, 14, Glass.FRIO));
-                if (hasFocus) v.setElevation(Glass.dp(MainActivity.this, 6));
-                else v.setElevation(0);
-            }
-        });
-        close.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                hideControllerTutorial();
-            }
-        });
-        tutorialCloseBtn = close;
-        qrCol.addView(close);
-
-        // Fiacao do menu: baixo desce passo a passo ate o Fechar,
-        // cima volta; direita de qualquer passo vai ao Fechar e
-        // esquerda do Fechar volta ao ultimo passo. Nada escapa
-        // para o dock/fileiras enquanto o tutorial esta aberto.
-        for (int i = 0; i < stepViews.size(); i++) {
-            TextView tv = stepViews.get(i);
-            tv.setNextFocusUpId(i == 0 ? tv.getId()
-                    : stepViews.get(i - 1).getId());
-            tv.setNextFocusDownId(i == stepViews.size() - 1
-                    ? close.getId() : stepViews.get(i + 1).getId());
-            tv.setNextFocusRightId(close.getId());
-            tv.setNextFocusLeftId(tv.getId());
-        }
-        close.setNextFocusUpId(stepViews.get(stepViews.size() - 1).getId());
-        close.setNextFocusDownId(close.getId());
-        close.setNextFocusRightId(close.getId());
-        close.setNextFocusLeftId(stepViews.get(stepViews.size() - 1).getId());
-
-        return overlay;
     }
 
-    // ------------------------------------------------------------- fileiras
+    private void onSideMenuAction(int action) {
+        overlayReturnFocus = preMenuFocus != null && preMenuFocus.isShown()
+                ? preMenuFocus : firstViewOf(currentScreen);
+        closeSideMenu(false);
+        switch (action) {
+            case MENU_HOME:
+                showScreen(SCREEN_HOME, true);
+                focusFirstOf(SCREEN_HOME);
+                break;
+            case MENU_SEARCH:
+                showSearch();
+                break;
+            case MENU_RECENTS:
+                buildRows();
+                showScreen(SCREEN_RECENTS, true);
+                focusFirstOf(SCREEN_RECENTS);
+                break;
+            case MENU_APPS:
+                showScreen(SCREEN_APPS, true);
+                focusFirstOf(SCREEN_APPS);
+                break;
+            case MENU_TIMER:
+                showTimerMenu(overlayReturnFocus);
+                break;
+            case MENU_CONTROLLER:
+                showControllerTutorial();
+                break;
+            case MENU_SKINS:
+                showSkinsMenu(overlayReturnFocus);
+                break;
+            case MENU_SETTINGS:
+                showSettingsMenu(overlayReturnFocus);
+                break;
+            default:
+                break;
+        }
+    }
 
-    /** Recarrega apps + favoritos e reconstrói as duas fileiras. */
+    // --------------------------------------------------------------- telas
+
+    private void showScreen(int screen, boolean animate) {
+        currentScreen = screen;
+        homeScreen.setVisibility(screen == SCREEN_HOME ? View.VISIBLE : View.GONE);
+        appsScreen.setVisibility(screen == SCREEN_APPS ? View.VISIBLE : View.GONE);
+        recentsScreen.setVisibility(screen == SCREEN_RECENTS ? View.VISIBLE : View.GONE);
+        View target = screen == SCREEN_APPS ? appsScreen
+                : screen == SCREEN_RECENTS ? recentsScreen : homeScreen;
+        if (animate) {
+            target.setAlpha(0f);
+            target.setTranslationX(Glass.dp(this, 24));
+            target.animate().alpha(1f).translationX(0).setDuration(200)
+                    .setInterpolator(new DecelerateInterpolator()).start();
+        } else {
+            target.setAlpha(1f);
+            target.setTranslationX(0);
+        }
+    }
+
+    private List<View> viewsOf(int screen) {
+        return screen == SCREEN_APPS ? appsViews
+                : screen == SCREEN_RECENTS ? recentsViews : favViews;
+    }
+
+    private View firstViewOf(int screen) {
+        List<View> views = viewsOf(screen);
+        return views.isEmpty() ? null : views.get(0);
+    }
+
+    private void focusFirstOf(int screen) {
+        final View target = firstViewOf(screen);
+        if (target == null) return;
+        target.post(new Runnable() {
+            @Override
+            public void run() {
+                target.requestFocus();
+            }
+        });
+    }
+
+    // ------------------------------------------------- fileiras e grades
+
+    /** Recarrega apps e reconstrói favoritos + grades de Apps/Recentes. */
     private void buildRows() {
         rebuilding = true;
         allApps = queryLeanbackApps();
         favRow.removeAllViews();
-        appsRow.removeAllViews();
-        recentsRow.removeAllViews();
+        appsGrid.removeAllViews();
+        recentsGrid.removeAllViews();
         favViews.clear();
         appsViews.clear();
         recentsViews.clear();
-
-        List<AppEntry> recents = recentApps();
-        recentsSection.setVisibility(recents.isEmpty() ? View.GONE : View.VISIBLE);
-        for (AppEntry e : recents) {
-            View card = makeRecentCard(e);
-            recentsRow.addView(card);
-            recentsViews.add(card);
-        }
+        leftEdgeViews.clear();
 
         Set<String> favPkgs = getFavorites();
-        List<AppEntry> favs = new ArrayList<>();
         for (AppEntry e : allApps) {
-            if (favPkgs.contains(e.pkg)) favs.add(e);
-        }
-        for (AppEntry e : favs) {
-            View card = makeCard(e, 0);
+            if (!favPkgs.contains(e.pkg)) continue;
+            View card = makeCard(e, SCREEN_HOME, null);
             favRow.addView(card);
             favViews.add(card);
         }
-        // Tile "+" no fim de Favoritos: foca o primeiro card de Apps.
         View addTile = makeAddTile();
         favRow.addView(addTile);
         favViews.add(addTile);
+        if (!favViews.isEmpty()) leftEdgeViews.add(favViews.get(0));
 
-        for (AppEntry e : allApps) {
-            View card = makeCard(e, 1);
-            appsRow.addView(card);
-            appsViews.add(card);
+        fillGrid(appsGrid, allApps, SCREEN_APPS, appsViews);
+        List<AppEntry> recents = recentApps();
+        fillGrid(recentsGrid, recents, SCREEN_RECENTS, recentsViews);
+        if (appsSubtitle != null) {
+            appsSubtitle.setText(Skin.isNeon()
+                    ? allApps.size() + " APPS INSTALADOS"
+                    : allApps.size() + " apps instalados");
         }
-
+        if (recentsSubtitle != null) {
+            recentsSubtitle.setText(recents.isEmpty()
+                    ? "Nada por aqui ainda — abra um app e ele aparece nesta tela"
+                    : Skin.isNeon() ? "USADOS POR ÚLTIMO"
+                            : "Apps usados por último");
+        }
         wireFocus();
+    }
+
+    private void fillGrid(LinearLayout grid, List<AppEntry> entries,
+                          int screen, List<View> out) {
+        if (entries.isEmpty()) {
+            TextView empty = new TextView(this);
+            empty.setText(screen == SCREEN_RECENTS
+                    ? "Nenhum app recente ainda — abra um app e ele aparece aqui."
+                    : "Nenhum app encontrado.");
+            empty.setTextSize(18);
+            empty.setTextColor(Skin.textSecondary());
+            empty.setTypeface(Skin.bodyTypeface(false));
+            empty.setFocusable(false);
+            empty.setPadding(Glass.dp(this, 4), Glass.dp(this, 20), 0,
+                    Glass.dp(this, 16));
+            grid.addView(empty);
+            TextView back = menuItem("Voltar ao Início");
+            LinearLayout.LayoutParams backLp = new LinearLayout.LayoutParams(
+                    Math.round(screenW * 0.28f), ViewGroup.LayoutParams.WRAP_CONTENT);
+            back.setLayoutParams(backLp);
+            back.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    showScreen(SCREEN_HOME, true);
+                    focusFirstOf(SCREEN_HOME);
+                }
+            });
+            grid.addView(back);
+            out.add(back);
+            leftEdgeViews.add(back);
+            return;
+        }
+        LinearLayout row = null;
+        for (int i = 0; i < entries.size(); i++) {
+            if (i % COLS == 0) {
+                row = new LinearLayout(this);
+                row.setOrientation(LinearLayout.HORIZONTAL);
+                row.setFocusable(false);
+                row.setClipChildren(false);
+                LinearLayout.LayoutParams rowLp = new LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT);
+                rowLp.bottomMargin = gap;
+                row.setLayoutParams(rowLp);
+                grid.addView(row);
+            }
+            AppEntry e = entries.get(i);
+            String sub = null;
+            if (screen == SCREEN_RECENTS) {
+                Long t = recentTimes.get(e.pkg);
+                sub = t != null ? "Recente · " + agoText(t) : "Recente";
+            }
+            View card = makeCard(e, screen, sub);
+            row.addView(card);
+            out.add(card);
+            if (i % COLS == 0) leftEdgeViews.add(card);
+        }
     }
 
     private View makeAddTile() {
@@ -1175,23 +1266,26 @@ public class MainActivity extends Activity {
         tile.setId(View.generateViewId());
         tile.setFocusable(true);
         tile.setFocusableInTouchMode(true);
-        tile.setBackground(Glass.liquidGlass(this, 20, Glass.LAVANDA));
+        tile.setBackground(cardPanelFor(null, false));
 
         TextView plus = new TextView(this);
         plus.setText("+");
         plus.setTextSize(48);
-        plus.setTextColor(Color.WHITE);
+        plus.setTextColor(Skin.isNeon() ? Skin.NEON_AMBER : Color.WHITE);
+        plus.setTypeface(Skin.titleTypeface());
         plus.setGravity(Gravity.CENTER);
         plus.setFocusable(false);
         FrameLayout.LayoutParams plp = new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        plp.bottomMargin = Glass.dp(this, 16);
         plus.setLayoutParams(plp);
         tile.addView(plus);
 
         TextView hint = new TextView(this);
-        hint.setText(R.string.add_tile_hint);
-        hint.setTextSize(14);
-        hint.setTextColor(0xE6FFFFFF);
+        hint.setText(Skin.display(getString(R.string.add_tile_hint)));
+        hint.setTextSize(13);
+        hint.setTextColor(Skin.textSecondary());
+        hint.setTypeface(Skin.monoTypeface(false));
         hint.setGravity(Gravity.CENTER);
         hint.setFocusable(false);
         FrameLayout.LayoutParams hlp = new FrameLayout.LayoutParams(
@@ -1201,32 +1295,34 @@ public class MainActivity extends Activity {
         hint.setLayoutParams(hlp);
         tile.addView(hint);
 
-        tile.setOnFocusChangeListener(focusListener(null, favScroll, 0));
+        tile.setOnFocusChangeListener(focusListener(null, SCREEN_HOME));
         tile.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
-                focusFirstApp();
+                showScreen(SCREEN_APPS, true);
+                focusFirstOf(SCREEN_APPS);
             }
         });
         return tile;
     }
 
     /**
-     * Um card 20dp arredondado: vidro tingido com a cor dominante do icone
-     * do app + icone grande e nitido centralizado + nome embaixo. O banner
-     * leanback nao e usado: e de baixa resolucao e ficava pixelado e
-     * esticado. O icone do app (launcher icon) ja e de alta resolucao.
+     * Card 16:9: painel da skin (vidro tingido / preto com neon da marca),
+     * tile de icone proprio centralizado e nome embaixo (Recentes ganha o
+     * subtitulo "Recente · há ...").
      */
-    private View makeCard(final AppEntry entry, final int rowCode) {
+    private View makeCard(final AppEntry entry, final int screen, String subtitle) {
         final FrameLayout card = new FrameLayout(this);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(cardW, cardH);
+        int w = screen == SCREEN_HOME ? cardW : gridCardW;
+        int h = screen == SCREEN_HOME ? cardH : gridCardH;
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(w, h);
         lp.rightMargin = gap;
         card.setLayoutParams(lp);
         card.setId(View.generateViewId());
         card.setFocusable(true);
         card.setFocusableInTouchMode(true);
-        card.setBackground(cardGlass(entry, false));
-        final float radius = Glass.dp(this, 20);
+        card.setBackground(cardPanelFor(entry, false));
+        final float radius = Glass.dp(this, Skin.cardRadiusDp());
         card.setOutlineProvider(new ViewOutlineProvider() {
             @Override
             public void getOutline(View view, Outline outline) {
@@ -1235,43 +1331,65 @@ public class MainActivity extends Activity {
         });
         card.setClipToOutline(true);
 
+        int tileSize = Math.min(Glass.dp(this, 76), Math.round(h * 0.62f));
         ImageView icon = new ImageView(this);
-        icon.setImageDrawable(entry.icon);
-        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        icon.setImageDrawable(AppIcons.tile(this, entry.pkg, entry.label,
+                entry.icon, tileSize));
+        icon.setScaleType(ImageView.ScaleType.FIT_CENTER);
         icon.setFocusable(false);
-        FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(
-                Glass.dp(this, 68), Glass.dp(this, 68));
+        FrameLayout.LayoutParams iconLp = new FrameLayout.LayoutParams(tileSize, tileSize);
         iconLp.gravity = Gravity.CENTER;
-        iconLp.bottomMargin = Glass.dp(this, 14);
+        iconLp.bottomMargin = Glass.dp(this, subtitle != null ? 26 : 18);
         icon.setLayoutParams(iconLp);
         card.addView(icon);
 
-        View labelScrim = new View(this);
-        labelScrim.setBackground(Glass.labelScrim());
-        FrameLayout.LayoutParams scrimLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, Glass.dp(this, 30));
-        scrimLp.gravity = Gravity.BOTTOM;
-        labelScrim.setLayoutParams(scrimLp);
-        card.addView(labelScrim);
+        if (!Skin.isNeon()) {
+            View labelScrim = new View(this);
+            labelScrim.setBackground(Glass.labelScrim());
+            FrameLayout.LayoutParams scrimLp = new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, Glass.dp(this, 34));
+            scrimLp.gravity = Gravity.BOTTOM;
+            labelScrim.setLayoutParams(scrimLp);
+            card.addView(labelScrim);
+        }
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setFocusable(false);
+        FrameLayout.LayoutParams textsLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        textsLp.gravity = Gravity.BOTTOM | Gravity.START;
+        textsLp.leftMargin = Glass.dp(this, 12);
+        textsLp.rightMargin = Glass.dp(this, 8);
+        textsLp.bottomMargin = Glass.dp(this, Skin.isNeon() ? 10 : 7);
+        texts.setLayoutParams(textsLp);
+        card.addView(texts);
 
         TextView label = new TextView(this);
-        label.setText(entry.label);
-        // v1.0.7: rotulo menor e suave (13sp, branco 85%), nao branco puro gritando.
-        label.setTextSize(13);
-        label.setTextColor(0xD9FFFFFF);
+        label.setText(Skin.display(entry.label));
+        label.setTextSize(Skin.isNeon() ? 15 : 13);
+        label.setTextColor(Skin.isNeon() ? Skin.NEON_TEXT : 0xD9FFFFFF);
+        label.setTypeface(Skin.bodyTypeface(Skin.isNeon()));
+        if (Skin.isNeon()) label.setLetterSpacing(0.06f);
         label.setSingleLine(true);
         label.setEllipsize(TextUtils.TruncateAt.END);
         label.setFocusable(false);
-        FrameLayout.LayoutParams labelLp = new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        labelLp.gravity = Gravity.BOTTOM | Gravity.START;
-        labelLp.leftMargin = Glass.dp(this, 10);
-        labelLp.bottomMargin = Glass.dp(this, 6);
-        label.setLayoutParams(labelLp);
-        card.addView(label);
+        texts.addView(label);
+
+        if (subtitle != null) {
+            TextView sub = new TextView(this);
+            sub.setText(Skin.isNeon() ? subtitle.toUpperCase(Locale.ROOT) : subtitle);
+            sub.setTextSize(11);
+            sub.setTextColor(Skin.isNeon() ? Skin.withAlpha(Skin.NEON_CYAN, 210)
+                    : 0x99FFFFFF);
+            sub.setTypeface(Skin.monoTypeface(false));
+            sub.setSingleLine(true);
+            sub.setFocusable(false);
+            texts.addView(sub);
+        }
 
         card.setTag(entry);
-        card.setOnFocusChangeListener(focusListener(entry, rowCode == 0 ? favScroll : appsScroll, rowCode));
+        card.setOnFocusChangeListener(focusListener(entry, screen));
         card.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1288,126 +1406,113 @@ public class MainActivity extends Activity {
         return card;
     }
 
-    /**
-     * Vidro do card: fumê escuro com so um sussurro da cor da marca do app;
-     * no foco fica um pouco mais opaco, com anel fino branco de 2dp e
-     * elevacao. O tile "+" (sem app) usa o vidro lavanda. Tudo vem do cache
-     * do Glass: nada e recriado no onFocus.
-     */
-    private Drawable cardGlass(AppEntry entry, boolean focused) {
+    private Drawable cardPanelFor(AppEntry entry, boolean focused) {
         if (entry == null) {
-            return focused
-                    ? Glass.liquidGlassFocused(this, 20, Glass.LAVANDA)
-                    : Glass.liquidGlass(this, 20, Glass.LAVANDA);
+            return Skin.isNeon()
+                    ? Skin.cardPanel(this, Skin.NEON_AMBER, focused)
+                    : focused
+                            ? Glass.liquidGlassFocused(this, 20, Glass.LAVANDA)
+                            : Glass.liquidGlass(this, 20, Glass.LAVANDA);
         }
-        int tint = AppColors.colorFor(entry.pkg, entry.icon);
-        return focused
-                ? Glass.liquidGlassTintedFocused(this, 20, tint)
-                : Glass.liquidGlassTinted(this, 20, tint);
+        int brand = AppIcons.brandColor(entry.pkg, entry.label, entry.icon);
+        return Skin.cardPanel(this, brand, focused);
     }
 
-    /**
-     * Foco do card: anel claro (vidro focado) + elevacao
-     * e rola a fileira para revelar o card.
-     * v1.0.10: SEM escala. Neste aparelho a escala de View nao e aplicada
-     * na vertical (provado por logcat + pixels: scale=1.12,1.12, mas o
-     * card ficava sem crescer em altura e o anel perdia as bordas de
-     * cima/embaixo). O foco e so o vidro focado + elevacao — sem corte.
-     */
+    /** Foco sem escala (ver cabecalho): painel focado + elevacao + revelar. */
     private View.OnFocusChangeListener focusListener(final AppEntry entry,
-                                                     final HorizontalScrollView scroll,
-                                                     final int rowCode) {
+                                                     final int screen) {
         return new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(final View v, boolean hasFocus) {
-                // v1.0.10: sem escala no foco (ver cabecalho do listener:
-                // a escala de View nao e aplicada na vertical neste
-                // aparelho e o anel era cortado em cima/embaixo).
                 v.setElevation(hasFocus ? Glass.dp(MainActivity.this, 16) : 0);
-                v.setBackground(cardGlass(entry, hasFocus));
+                v.setBackground(cardPanelFor(entry, hasFocus));
                 if (hasFocus) {
-                    // Guarda onde o foco esta, p/ o onResume restaurar depois do buildRows.
                     if (focusRestored && !rebuilding) {
-                        List<View> views = rowCode == 3 ? recentsViews
-                                : rowCode == 0 ? favViews : appsViews;
-                        lastFocusRow = rowCode;
-                        lastFocusIndex = Math.max(0, views.indexOf(v));
+                        lastFocusRow = screen;
+                        lastFocusIndex = Math.max(0, viewsOf(screen).indexOf(v));
                         lastFocusPkg = entry != null ? entry.pkg : null;
                     }
-                    if (scroll != null) revealCard(scroll, v);
+                    if (screen == SCREEN_HOME) revealInRow(v);
+                    else revealInGrid(screen, v);
                 }
             }
         };
     }
 
-    /**
-     * v1.0.7: rola so o necessario para o card focado ficar inteiro na
-     * tela, com 20dp de margem dos dois lados. (Antes era sempre
-     * v.getLeft() - 16dp, o que deixava o card da borda encostado ou
-     * cortado.) v1.0.10: o card nao cresce mais no foco, mas a margem
-     * de 20dp continua valendo para o anel e a sombra.
-     */
-    private void revealCard(final HorizontalScrollView scroll, final View v) {
-        scroll.post(new Runnable() {
+    private void revealInRow(final View v) {
+        favScroll.post(new Runnable() {
             @Override
             public void run() {
                 int margin = Glass.dp(MainActivity.this, 20);
                 int left = v.getLeft() - margin;
                 int right = v.getRight() + margin;
-                int sx = scroll.getScrollX();
-                int vw = scroll.getWidth();
+                int sx = favScroll.getScrollX();
+                int vw = favScroll.getWidth();
                 if (left < sx) {
-                    scroll.smoothScrollTo(Math.max(0, left), 0);
+                    favScroll.smoothScrollTo(Math.max(0, left), 0);
                 } else if (right > sx + vw) {
-                    scroll.smoothScrollTo(right - vw, 0);
+                    favScroll.smoothScrollTo(right - vw, 0);
                 }
             }
         });
     }
 
-    /**
-     * Fiacao explicita do D-pad por indice de coluna:
-     * fileira 1 (i) -&gt; fileira 2 min(i, n2-1); fileira 2 (i) -&gt; dock
-     * min(i, 3); dock (coluna) -&gt; fileira 2 min(coluna, n2-1).
-     * Cima a partir da fileira 1 nao vai a lugar nenhum (nada acima dela e focavel).
-     */
-    private void wireFocus() {
-        // Cadeia vertical: Recentes (se houver) -> Favoritos -> Apps -> dock.
-        List<List<View>> chain = new ArrayList<>();
-        if (!recentsViews.isEmpty()) chain.add(recentsViews);
-        if (!favViews.isEmpty()) chain.add(favViews);
-        if (!appsViews.isEmpty()) chain.add(appsViews);
-        if (!dockItems.isEmpty()) chain.add(dockItems);
-        for (int r = 0; r < chain.size(); r++) {
-            List<View> row = chain.get(r);
-            for (int i = 0; i < row.size(); i++) {
-                View v = row.get(i);
-                if (r == 0) {
-                    v.setNextFocusUpId(v.getId());
-                } else {
-                    List<View> above = chain.get(r - 1);
-                    v.setNextFocusUpId(above.get(Math.min(i, above.size() - 1)).getId());
-                }
-                if (r == chain.size() - 1) {
-                    v.setNextFocusDownId(v.getId());
-                } else {
-                    List<View> below = chain.get(r + 1);
-                    v.setNextFocusDownId(below.get(Math.min(i, below.size() - 1)).getId());
+    private void revealInGrid(final int screen, final View v) {
+        final ScrollView scroll = screen == SCREEN_APPS
+                ? appsScrollView : recentsScrollView;
+        scroll.post(new Runnable() {
+            @Override
+            public void run() {
+                View row = (View) v.getParent();
+                if (row == null) return;
+                int margin = Glass.dp(MainActivity.this, 20);
+                int top = row.getTop() - margin;
+                int bottom = row.getBottom() + margin;
+                int sy = scroll.getScrollY();
+                int vh = scroll.getHeight();
+                if (top < sy) {
+                    scroll.smoothScrollTo(0, Math.max(0, top));
+                } else if (bottom > sy + vh) {
+                    scroll.smoothScrollTo(0, bottom - vh);
                 }
             }
-            if (!row.isEmpty()) {
-                row.get(0).setNextFocusLeftId(row.get(0).getId());
-                row.get(row.size() - 1).setNextFocusRightId(row.get(row.size() - 1).getId());
+        });
+    }
+
+    /** Fiacao explicita: fileira de favoritos e grades de 6 colunas. */
+    private void wireFocus() {
+        for (int i = 0; i < favViews.size(); i++) {
+            View v = favViews.get(i);
+            v.setNextFocusUpId(v.getId());
+            v.setNextFocusDownId(v.getId());
+            v.setNextFocusLeftId(i == 0 ? v.getId() : favViews.get(i - 1).getId());
+            v.setNextFocusRightId(i == favViews.size() - 1 ? v.getId()
+                    : favViews.get(i + 1).getId());
+        }
+        wireGrid(appsViews);
+        wireGrid(recentsViews);
+    }
+
+    private void wireGrid(List<View> views) {
+        int n = views.size();
+        for (int i = 0; i < n; i++) {
+            View v = views.get(i);
+            int col = i % COLS;
+            v.setNextFocusLeftId(col == 0 ? v.getId() : views.get(i - 1).getId());
+            v.setNextFocusRightId(col == COLS - 1 || i == n - 1 ? v.getId()
+                    : views.get(i + 1).getId());
+            v.setNextFocusUpId(i - COLS >= 0 ? views.get(i - COLS).getId() : v.getId());
+            if (i + COLS < n) {
+                v.setNextFocusDownId(views.get(i + COLS).getId());
+            } else if (i / COLS < (n - 1) / COLS) {
+                // Ultima linha incompleta: desce para o ultimo card.
+                v.setNextFocusDownId(views.get(n - 1).getId());
+            } else {
+                v.setNextFocusDownId(v.getId());
             }
         }
     }
 
-    /**
-     * Volta o foco para onde estava antes do buildRows (o onResume recria
-     * todas as views e o foco se perdia, caindo no primeiro item do dock).
-     * Cards sao achados pelo pacote (a ordem pode mudar); o tile "+" e o
-     * dock, pelo indice. Sem ultimo foco, cai no primeiro Favorito.
-     */
     private void restoreFocus() {
         handler.post(new Runnable() {
             @Override
@@ -1417,26 +1522,18 @@ public class MainActivity extends Activity {
                     rebuilding = false;
                     return;
                 }
-                boolean ok = target.requestFocus();
-                if (ok) {
+                if (target.requestFocus()) {
                     focusRestored = true;
                     rebuilding = false;
-                }
-                if (!ok) {
-                    // Janela ainda sem foco: tenta de novo em 300ms.
+                } else {
                     handler.postDelayed(new Runnable() {
                         @Override
                         public void run() {
                             View t = findRestoreTarget();
-                            if (t != null) {
-                                boolean ok2 = t.requestFocus();
-                                if (ok2) {
-                                    focusRestored = true;
-                                    rebuilding = false;
-                                }
-                            } else {
-                                rebuilding = false;
+                            if (t != null && t.requestFocus()) {
+                                focusRestored = true;
                             }
+                            rebuilding = false;
                         }
                     }, 300);
                 }
@@ -1445,77 +1542,63 @@ public class MainActivity extends Activity {
     }
 
     private View findRestoreTarget() {
-        if (lastFocusRow == 2) {
-            if (dockItems.isEmpty()) return null;
-            return dockItems.get(Math.min(lastFocusIndex, dockItems.size() - 1));
-        }
-        List<View> views = lastFocusRow == 3 ? recentsViews
-                : lastFocusRow == 0 ? favViews : appsViews;
-        if (views.isEmpty()) {
-            views = favViews;
-            if (views.isEmpty()) return null;
-        }
-        if (lastFocusPkg != null) {
+        List<View> views = viewsOf(currentScreen);
+        if (views.isEmpty()) views = favViews;
+        if (views.isEmpty()) return null;
+        if (lastFocusRow == currentScreen && lastFocusPkg != null) {
             for (View v : views) {
                 AppEntry e = (AppEntry) v.getTag();
                 if (e != null && lastFocusPkg.equals(e.pkg)) return v;
             }
         }
-        return views.get(Math.max(0, Math.min(lastFocusIndex, views.size() - 1)));
+        int index = lastFocusRow == currentScreen ? lastFocusIndex : 0;
+        return views.get(Math.max(0, Math.min(index, views.size() - 1)));
     }
 
-    private void rebuildAndFocus(final int row, final int index) {
+    private void rebuildAndFocus(final int screen, final int index) {
         buildRows();
         handler.post(new Runnable() {
             @Override
             public void run() {
-                List<View> views = row == 3 ? recentsViews : row == 0 ? favViews : appsViews;
+                List<View> views = viewsOf(screen);
                 if (views.isEmpty()) {
                     rebuilding = false;
                     return;
                 }
                 View target = views.get(Math.max(0, Math.min(index, views.size() - 1)));
-                // Registra o alvo explicitamente (o listener nao registra
-                // enquanto rebuilding=true).
-                lastFocusRow = row;
+                lastFocusRow = screen;
                 lastFocusIndex = Math.max(0, Math.min(index, views.size() - 1));
                 AppEntry e = (AppEntry) target.getTag();
                 lastFocusPkg = e != null ? e.pkg : null;
                 target.requestFocus();
-                // O foco acima e escolha do usuario: volta a registrar.
                 rebuilding = false;
             }
         });
     }
 
-    private void focusFirstApp() {
-        if (!appsViews.isEmpty()) {
-            appsViews.get(0).requestFocus();
-            if (appsScroll != null) appsScroll.post(new Runnable() {
-                @Override
-                public void run() {
-                    appsScroll.smoothScrollTo(0, 0);
-                }
-            });
-        }
-    }
-
     // ------------------------------------------------------------- apps/favoritos
 
-    /** Todos os apps com categoria LEANBACK_LAUNCHER, ordenados por nome. */
     private List<AppEntry> queryLeanbackApps() {
         List<AppEntry> out = new ArrayList<>();
         PackageManager pm = getPackageManager();
-        Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
+        Intent q = new Intent(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
         for (ResolveInfo ri : pm.queryIntentActivities(q, 0)) {
             String pkg = ri.activityInfo.packageName;
             if (pkg.equals(getPackageName())) continue;
+            boolean duplicate = false;
+            for (AppEntry e : out) {
+                if (e.pkg.equals(pkg)) {
+                    duplicate = true;
+                    break;
+                }
+            }
+            if (duplicate) continue;
             try {
                 ApplicationInfo ai = pm.getApplicationInfo(pkg, 0);
                 out.add(new AppEntry(pkg, pm.getApplicationLabel(ai).toString(),
                         pm.getApplicationIcon(ai), bannerOf(pm, pkg)));
             } catch (PackageManager.NameNotFoundException ignored) {
-                // App sumiu entre a consulta e a leitura: ignora.
             }
         }
         Collections.sort(out, new java.util.Comparator<AppEntry>() {
@@ -1527,15 +1610,14 @@ public class MainActivity extends Activity {
         return out;
     }
 
-    /** Banner leanback 16:9 do app; null quando o app nao tem um. */
     private Drawable bannerOf(PackageManager pm, String pkg) {
         try {
             Intent launch = launchIntent(pkg);
-            ActivityInfo activity = launch == null ? null : launch.resolveActivityInfo(pm, 0);
+            ActivityInfo activity = launch == null ? null
+                    : launch.resolveActivityInfo(pm, 0);
             Drawable banner = activity == null ? null : activity.loadBanner(pm);
             if (banner != null) return banner;
         } catch (RuntimeException ignored) {
-            // Recurso da atividade com defeito: tenta o banner da aplicacao.
         }
         try {
             return pm.getApplicationBanner(pkg);
@@ -1556,16 +1638,14 @@ public class MainActivity extends Activity {
     }
 
     private void launchApp(String pkg) {
-        // Historico proprio p/ a fileira Continuar assistindo (funciona
-        // mesmo sem a permissao de estatisticas de uso).
         try {
-            SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
-            prefs.edit().putLong("hist_" + pkg, System.currentTimeMillis()).apply();
+            getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                    .putLong("hist_" + pkg, System.currentTimeMillis()).apply();
         } catch (Exception ignored) {
         }
         try {
             Intent i = launchIntent(pkg);
-            if (i == null) throw new IllegalStateException("sem intent de abertura");
+            if (i == null) throw new IllegalStateException("sem intent");
             startActivity(i);
         } catch (Exception e) {
             Toast.makeText(this, R.string.cannot_open, Toast.LENGTH_SHORT).show();
@@ -1576,7 +1656,6 @@ public class MainActivity extends Activity {
         SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         Set<String> saved = prefs.getStringSet(KEY_FAVS, null);
         if (saved != null) return new LinkedHashSet<>(saved);
-        // Primeira abertura: defaults, so os instalados.
         Set<String> defaults = new LinkedHashSet<>();
         for (String pkg : DEFAULT_FAVS) {
             if (launchIntent(pkg) != null) defaults.add(pkg);
@@ -1590,212 +1669,19 @@ public class MainActivity extends Activity {
                 .edit().putStringSet(KEY_FAVS, favs).apply();
     }
 
-    private void addFavorite(String pkg) {
-        Set<String> favs = getFavorites();
-        favs.add(pkg);
-        saveFavorites(favs);
-    }
-
-    private void removeFavorite(String pkg) {
-        Set<String> favs = getFavorites();
-        favs.remove(pkg);
-        saveFavorites(favs);
-    }
-
-    private int indexOfApp(String pkg) {
-        for (int i = 0; i < allApps.size(); i++) {
-            if (allApps.get(i).pkg.equals(pkg)) return i;
-        }
-        return 0;
-    }
-
     private void openSettings(String action) {
-        Intent i = new Intent(action);
-        i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-        startActivity(i);
-    }
-
-    // ------------------------------------------------------------- fundo/permissoes
-
-    private void requestStoragePermission() {
-        if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
-                != PackageManager.PERMISSION_GRANTED) {
-            requestPermissions(
-                    new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_STORAGE);
-        }
-    }
-
-    /** Foto do Porsche em /sdcard/Download; se falhar, gradiente escuro. */
-    private void loadWallpaper() {
-        Bitmap bmp = null;
         try {
-            File f = new File(WALLPAPER);
-            if (f.exists()) {
-                BitmapFactory.Options bounds = new BitmapFactory.Options();
-                bounds.inJustDecodeBounds = true;
-                BitmapFactory.decodeFile(WALLPAPER, bounds);
-                BitmapFactory.Options opts = new BitmapFactory.Options();
-                opts.inSampleSize = Math.max(1, bounds.outWidth / 1920);
-                bmp = BitmapFactory.decodeFile(WALLPAPER, opts);
-            }
-        } catch (Exception | OutOfMemoryError e) {
-            bmp = null;
-        }
-        if (bmp != null) {
-            bgView.setImageBitmap(bmp);
-            root.setBackground(null);
-        } else {
-            bgView.setImageDrawable(null);
-            root.setBackground(Glass.darkBackground());
+            Intent i = new Intent(action);
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(i);
+        } catch (Exception e) {
+            Toast.makeText(this, R.string.cannot_open, Toast.LENGTH_SHORT).show();
         }
     }
 
-    // ------------------------------------------------------------- showcase
+    // ------------------------------------------------------------- recentes
 
-    /** Primeira varredura dos arquivos do Showcase + primeira imagem. */
-    private void initShowcase() {
-        scanShowcaseFiles();
-        if (showcaseFiles.isEmpty()) {
-            // Sem imagens: fica a foto do Porsche (ou o gradiente escuro).
-            showcaseTitle.setText("");
-            showcaseSummary.setText("");
-            return;
-        }
-        startShowcase();
-    }
-
-    private void scanShowcaseFiles() {
-        showcaseFiles.clear();
-        for (String[] item : SHOWCASE) {
-            File f = new File(SHOWCASE_DIR + item[1]);
-            if (f.exists() && f.length() > 0) showcaseFiles.add(item[1]);
-        }
-    }
-
-    private void startShowcase() {
-        if (showcaseRunning || showcaseFiles.isEmpty() || showcaseIntervalMs <= 0) return;
-        showcaseRunning = true;
-        handler.removeCallbacks(showcaseRunnable);
-        handler.post(showcaseRunnable);
-    }
-
-    private void stopShowcase() {
-        showcaseRunning = false;
-        handler.removeCallbacks(showcaseRunnable);
-    }
-
-    private final Runnable showcaseRunnable = new Runnable() {
-        @Override
-        public void run() {
-            if (!showcaseRunning) return;
-            advanceShowcase();
-            if (showcaseIntervalMs > 0) handler.postDelayed(showcaseRunnable, showcaseIntervalMs);
-        }
-    };
-
-    /**
-     * Avanca o Showcase: decodifica a proxima imagem em thread de fundo
-     * (nunca na UI) e faz o crossfade na UI. Se a decodificacao falhar,
-     * pula para o proximo arquivo (ate esgotar a lista).
-     */
-    private void advanceShowcase() {
-        if (showcaseFiles.isEmpty()) return;
-        final int start = (showcaseIndex + 1) % showcaseFiles.size();
-        new Thread(new Runnable() {
-            @Override
-            public void run() {
-                Bitmap bmp = null;
-                int idx = start;
-                for (int tried = 0; tried < showcaseFiles.size(); tried++) {
-                    bmp = decodeShowcase(SHOWCASE_DIR + showcaseFiles.get(idx));
-                    if (bmp != null) break;
-                    idx = (idx + 1) % showcaseFiles.size();
-                }
-                if (bmp == null) return;
-                final Bitmap ready = bmp;
-                final int readyIdx = idx;
-                handler.post(new Runnable() {
-                    @Override
-                    public void run() {
-                        applyShowcase(ready, readyIdx);
-                    }
-                });
-            }
-        }).start();
-    }
-
-    /** Decodifica ja no tamanho da tela (1920x1080), sem estourar memoria. */
-    private Bitmap decodeShowcase(String path) {
-        try {
-            BitmapFactory.Options bounds = new BitmapFactory.Options();
-            bounds.inJustDecodeBounds = true;
-            BitmapFactory.decodeFile(path, bounds);
-            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
-            BitmapFactory.Options opts = new BitmapFactory.Options();
-            opts.inSampleSize = Math.max(1, bounds.outWidth / 1920);
-            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
-            return BitmapFactory.decodeFile(path, opts);
-        } catch (Exception | OutOfMemoryError e) {
-            return null;
-        }
-    }
-
-    /**
-     * Crossfade para a nova imagem: o view de tras recebe o bitmap e some
-     * de alfa 0 para 1; o da frente some para 0. O bitmap antigo do view
-     * de tras e reciclado (ele ja esta invisivel). A animacao de alfa e
-     * composicao de textura (camada de hardware durante o fade), entao nao
-     * redesenha o bitmap a cada frame e nao pesa no FPS.
-     */
-    private void applyShowcase(Bitmap bmp, int fileIdx) {
-        final ImageView back = showcaseFrontIsA ? showcaseB : showcaseA;
-        final ImageView front = showcaseFrontIsA ? showcaseA : showcaseB;
-        Bitmap oldBack = showcaseFrontIsA ? showcaseBmpB : showcaseBmpA;
-        if (oldBack != null && !oldBack.isRecycled()) oldBack.recycle();
-        if (showcaseFrontIsA) {
-            showcaseBmpB = bmp;
-        } else {
-            showcaseBmpA = bmp;
-        }
-        back.setImageBitmap(bmp);
-        back.setAlpha(0f);
-
-        // Titulo + resumo trocam junto com a imagem.
-        String[] item = findShowcaseItem(showcaseFiles.get(fileIdx));
-        if (item != null) {
-            showcaseTitle.setText(item[0]);
-            showcaseSummary.setText(item[2]);
-        }
-        showcaseIndex = fileIdx;
-
-        back.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-        front.setLayerType(View.LAYER_TYPE_HARDWARE, null);
-        back.animate().alpha(1f).setDuration(SHOWCASE_FADE_MS).start();
-        front.animate().alpha(0f).setDuration(SHOWCASE_FADE_MS)
-                .withEndAction(new Runnable() {
-                    @Override
-                    public void run() {
-                        back.setLayerType(View.LAYER_TYPE_NONE, null);
-                        front.setLayerType(View.LAYER_TYPE_NONE, null);
-                    }
-                }).start();
-        showcaseFrontIsA = !showcaseFrontIsA;
-    }
-
-    private static String[] findShowcaseItem(String file) {
-        for (String[] item : SHOWCASE) {
-            if (item[1].equals(file)) return item;
-        }
-        return null;
-    }
-
-    // ------------------------------------------------- v1.1.0: recentes
-
-    /**
-     * Continuar assistindo: apps usados por ultimo (UsageStatsManager,
-     * se a permissao estiver concedida) combinados com o historico
-     * proprio de aberturas pela Lil TV. So apps da tela inicial.
-     */
+    /** Recentes: UsageStats (se permitido) + historico proprio de aberturas. */
     private List<AppEntry> recentApps() {
         Map<String, Long> lastUsed = new HashMap<>();
         try {
@@ -1815,7 +1701,6 @@ public class MainActivity extends Activity {
                 }
             }
         } catch (Exception ignored) {
-            // Sem permissao: fica so o historico proprio.
         }
         try {
             SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
@@ -1833,21 +1718,19 @@ public class MainActivity extends Activity {
         for (AppEntry e : allApps) {
             if (lastUsed.containsKey(e.pkg)) out.add(e);
         }
+        final Map<String, Long> times = lastUsed;
         Collections.sort(out, new java.util.Comparator<AppEntry>() {
             @Override
             public int compare(AppEntry a, AppEntry b) {
-                long ta = lastUsed.containsKey(a.pkg) ? lastUsed.get(a.pkg) : 0;
-                long tb = lastUsed.containsKey(b.pkg) ? lastUsed.get(b.pkg) : 0;
+                long ta = times.containsKey(a.pkg) ? times.get(a.pkg) : 0;
+                long tb = times.containsKey(b.pkg) ? times.get(b.pkg) : 0;
                 return Long.compare(tb, ta);
             }
         });
-        if (out.size() > 10) out = new ArrayList<>(out.subList(0, 10));
-        // Guarda o horario no tag via mapa temporario p/ o subtitulo.
+        if (out.size() > 18) out = new ArrayList<>(out.subList(0, 18));
         recentTimes = lastUsed;
         return out;
     }
-
-    private Map<String, Long> recentTimes = new HashMap<>();
 
     private String agoText(long t) {
         long diff = System.currentTimeMillis() - t;
@@ -1856,76 +1739,9 @@ public class MainActivity extends Activity {
         return "há " + (diff / (24 * 3600_000)) + " d";
     }
 
-    /** Card compacto da fileira Continuar assistindo. */
-    private View makeRecentCard(final AppEntry entry) {
-        LinearLayout card = new LinearLayout(this);
-        card.setOrientation(LinearLayout.HORIZONTAL);
-        card.setGravity(Gravity.CENTER_VERTICAL);
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                cardW, Glass.dp(this, 56));
-        lp.rightMargin = gap;
-        card.setLayoutParams(lp);
-        card.setId(View.generateViewId());
-        card.setFocusable(true);
-        card.setFocusableInTouchMode(true);
-        card.setBackground(cardGlass(entry, false));
-        card.setPadding(Glass.dp(this, 12), Glass.dp(this, 6),
-                Glass.dp(this, 12), Glass.dp(this, 6));
-        card.setClipChildren(false);
+    // ------------------------------------------------------------- menus
 
-        ImageView icon = new ImageView(this);
-        icon.setImageDrawable(entry.icon);
-        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
-        icon.setFocusable(false);
-        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(
-                Glass.dp(this, 36), Glass.dp(this, 36));
-        iconLp.rightMargin = Glass.dp(this, 10);
-        icon.setLayoutParams(iconLp);
-        card.addView(icon);
-
-        LinearLayout texts = new LinearLayout(this);
-        texts.setOrientation(LinearLayout.VERTICAL);
-        texts.setFocusable(false);
-        TextView label = new TextView(this);
-        label.setText(entry.label);
-        label.setTextSize(15);
-        label.setTextColor(Color.WHITE);
-        label.setTypeface(null, android.graphics.Typeface.BOLD);
-        label.setSingleLine(true);
-        label.setEllipsize(TextUtils.TruncateAt.END);
-        label.setFocusable(false);
-        texts.addView(label);
-        TextView sub = new TextView(this);
-        Long t = recentTimes.get(entry.pkg);
-        sub.setText(t != null ? "Continuar · " + agoText(t) : "Continuar");
-        sub.setTextSize(12);
-        sub.setTextColor(0xB3FFFFFF);
-        sub.setSingleLine(true);
-        sub.setFocusable(false);
-        texts.addView(sub);
-        card.addView(texts);
-
-        card.setTag(entry);
-        card.setOnFocusChangeListener(focusListener(entry, recentsScroll, 3));
-        card.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                launchApp(entry.pkg);
-            }
-        });
-        card.setOnLongClickListener(new View.OnLongClickListener() {
-            @Override
-            public boolean onLongClick(View v) {
-                showAppMenu(entry, v);
-                return true;
-            }
-        });
-        return card;
-    }
-
-    // ------------------------------------------------- v1.1.0: menu generico
-
-    /** Menu de vidro central focavel (contextual, timer etc.). */
+    /** Menu central focavel (contextual, timer, skins, ajustes). */
     private void showMenu(String title, String[] labels, Runnable[] actions,
                           View returnFocus) {
         if (menuOverlay == null) {
@@ -1933,22 +1749,22 @@ public class MainActivity extends Activity {
             menuOverlay.setLayoutParams(new FrameLayout.LayoutParams(
                     ViewGroup.LayoutParams.MATCH_PARENT,
                     ViewGroup.LayoutParams.MATCH_PARENT));
-            menuOverlay.setBackgroundColor(0xB3050710);
+            menuOverlay.setBackgroundColor(Skin.isNeon() ? 0xB3070510 : 0xB3050710);
             menuOverlay.setVisibility(View.GONE);
             LinearLayout panel = new LinearLayout(this);
             panel.setOrientation(LinearLayout.VERTICAL);
-            panel.setBackground(Glass.liquidGlass(this, 28, Glass.FRIO));
+            panel.setBackground(Skin.marqueePanel(this, Skin.isNeon() ? 10 : 28));
             FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
-                    Math.round(screenW * 0.34f),
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
+                    Math.round(screenW * 0.36f), ViewGroup.LayoutParams.WRAP_CONTENT);
             panelLp.gravity = Gravity.CENTER;
             panel.setLayoutParams(panelLp);
-            panel.setPadding(Glass.dp(this, 28), Glass.dp(this, 20),
+            panel.setPadding(Glass.dp(this, 28), Glass.dp(this, Skin.isNeon() ? 34 : 20),
                     Glass.dp(this, 28), Glass.dp(this, 20));
             menuTitleView = new TextView(this);
-            menuTitleView.setTextSize(24);
-            menuTitleView.setTextColor(Color.WHITE);
-            menuTitleView.setTypeface(null, android.graphics.Typeface.BOLD);
+            menuTitleView.setTextSize(Skin.isNeon() ? 28 : 24);
+            menuTitleView.setTextColor(Skin.isNeon() ? Skin.NEON_AMBER : Color.WHITE);
+            menuTitleView.setTypeface(Skin.titleTypeface());
+            if (Skin.isNeon()) menuTitleView.setLetterSpacing(0.1f);
             menuTitleView.setFocusable(false);
             menuTitleView.setPadding(0, 0, 0, Glass.dp(this, 14));
             panel.addView(menuTitleView);
@@ -1959,35 +1775,12 @@ public class MainActivity extends Activity {
             root.addView(menuOverlay);
         }
         menuReturnFocus = returnFocus;
-        menuTitleView.setText(title);
+        menuTitleView.setText(Skin.display(title));
         menuBox.removeAllViews();
         final List<View> items = new ArrayList<>();
         for (int i = 0; i < labels.length; i++) {
             final Runnable action = actions[i];
-            TextView item = new TextView(this);
-            item.setText(labels[i]);
-            item.setTextSize(18);
-            item.setTextColor(Color.WHITE);
-            item.setFocusable(true);
-            item.setFocusableInTouchMode(true);
-            item.setId(View.generateViewId());
-            item.setPadding(Glass.dp(this, 18), Glass.dp(this, 11),
-                    Glass.dp(this, 18), Glass.dp(this, 11));
-            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT,
-                    ViewGroup.LayoutParams.WRAP_CONTENT);
-            lp.bottomMargin = Glass.dp(this, 8);
-            item.setLayoutParams(lp);
-            item.setBackground(Glass.liquidGlass(this, 14, Glass.FRIO));
-            item.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-                @Override
-                public void onFocusChange(View v, boolean hasFocus) {
-                    v.setBackground(hasFocus
-                            ? Glass.liquidGlassFocused(MainActivity.this, 14, Glass.FRIO)
-                            : Glass.liquidGlass(MainActivity.this, 14, Glass.FRIO));
-                    v.setElevation(hasFocus ? Glass.dp(MainActivity.this, 6) : 0);
-                }
-            });
+            TextView item = menuItem(labels[i]);
             item.setOnClickListener(new View.OnClickListener() {
                 @Override
                 public void onClick(View v) {
@@ -1998,14 +1791,7 @@ public class MainActivity extends Activity {
             menuBox.addView(item);
             items.add(item);
         }
-        for (int i = 0; i < items.size(); i++) {
-            View v = items.get(i);
-            v.setNextFocusUpId(i == 0 ? v.getId() : items.get(i - 1).getId());
-            v.setNextFocusDownId(i == items.size() - 1 ? v.getId()
-                    : items.get(i + 1).getId());
-            v.setNextFocusLeftId(v.getId());
-            v.setNextFocusRightId(v.getId());
-        }
+        wireVertical(items);
         menuOverlay.setVisibility(View.VISIBLE);
         menuOverlay.bringToFront();
         if (!items.isEmpty()) {
@@ -2019,9 +1805,55 @@ public class MainActivity extends Activity {
         }
     }
 
+    private TextView menuItem(String label) {
+        final String text = Skin.display(label);
+        final TextView item = new TextView(this);
+        item.setText(text);
+        item.setTextSize(Skin.isNeon() ? 20 : 18);
+        item.setTextColor(Skin.textPrimary());
+        item.setTypeface(Skin.bodyTypeface(Skin.isNeon()));
+        if (Skin.isNeon()) item.setLetterSpacing(0.06f);
+        item.setFocusable(true);
+        item.setFocusableInTouchMode(true);
+        item.setId(View.generateViewId());
+        item.setPadding(Glass.dp(this, 18), Glass.dp(this, 11),
+                Glass.dp(this, 18), Glass.dp(this, 11));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = Glass.dp(this, 8);
+        item.setLayoutParams(lp);
+        item.setBackground(Skin.panel(this, Skin.isNeon() ? 8 : 14, false));
+        item.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                v.setBackground(Skin.panel(MainActivity.this,
+                        Skin.isNeon() ? 8 : 14, hasFocus));
+                v.setElevation(hasFocus ? Glass.dp(MainActivity.this, 6) : 0);
+                if (Skin.isNeon()) {
+                    item.setText(hasFocus ? "▶ " + text : text);
+                    item.setTextColor(hasFocus ? Skin.NEON_AMBER : Skin.textPrimary());
+                }
+            }
+        });
+        return item;
+    }
+
+    private void wireVertical(List<View> items) {
+        for (int i = 0; i < items.size(); i++) {
+            View v = items.get(i);
+            v.setNextFocusUpId(i == 0 ? v.getId() : items.get(i - 1).getId());
+            v.setNextFocusDownId(i == items.size() - 1 ? v.getId()
+                    : items.get(i + 1).getId());
+            v.setNextFocusLeftId(v.getId());
+            v.setNextFocusRightId(v.getId());
+        }
+    }
+
     private void hideMenu() {
         if (menuOverlay != null) menuOverlay.setVisibility(View.GONE);
-        if (menuReturnFocus != null) menuReturnFocus.requestFocus();
+        if (menuReturnFocus != null && menuReturnFocus.isShown()) {
+            menuReturnFocus.requestFocus();
+        }
     }
 
     /** Menu segurando OK num app. */
@@ -2041,16 +1873,18 @@ public class MainActivity extends Activity {
                 },
                 new Runnable() {
                     @Override public void run() {
+                        Set<String> favs = getFavorites();
                         if (isFav) {
-                            removeFavorite(entry.pkg);
+                            favs.remove(entry.pkg);
                             Toast.makeText(MainActivity.this,
                                     R.string.remove_favorite, Toast.LENGTH_SHORT).show();
                         } else {
-                            addFavorite(entry.pkg);
+                            favs.add(entry.pkg);
                             Toast.makeText(MainActivity.this,
                                     R.string.add_favorite, Toast.LENGTH_SHORT).show();
                         }
-                        rebuildAndFocus(lastFocusRow, lastFocusIndex);
+                        saveFavorites(favs);
+                        rebuildAndFocus(currentScreen, lastFocusIndex);
                     }
                 },
                 new Runnable() {
@@ -2088,7 +1922,6 @@ public class MainActivity extends Activity {
         showMenu(entry.label, labels, actions, from);
     }
 
-    /** Limpar cache via API oculta (assinatura de plataforma). */
     private void clearAppCache(AppEntry entry) {
         boolean ok = false;
         try {
@@ -2105,9 +1938,71 @@ public class MainActivity extends Activity {
                 Toast.LENGTH_SHORT).show();
     }
 
-    // ------------------------------------------------- v1.1.0: timer/tela
+    /** Skins: troca persistida + recreate (sem reiniciar o aparelho). */
+    private void showSkinsMenu(View returnFocus) {
+        int active = Skin.current();
+        String[] labels = new String[Skin.NAMES.length + 1];
+        Runnable[] actions = new Runnable[Skin.NAMES.length + 1];
+        for (int i = 0; i < Skin.NAMES.length; i++) {
+            final int skin = i;
+            labels[i] = (i == active ? "● " : "○ ") + Skin.NAMES[i]
+                    + " — " + Skin.DESCRIPTIONS[i];
+            actions[i] = new Runnable() {
+                @Override public void run() { applySkin(skin); }
+            };
+        }
+        labels[Skin.NAMES.length] = "Fechar";
+        actions[Skin.NAMES.length] = null;
+        showMenu("Skins", labels, actions, returnFocus);
+    }
 
-    private void showTimerMenu() {
+    private void applySkin(int skin) {
+        if (skin == Skin.current()) {
+            Toast.makeText(this, "Skin " + Skin.NAMES[skin] + " já está ativa",
+                    Toast.LENGTH_SHORT).show();
+            return;
+        }
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putInt(KEY_SKIN, skin).apply();
+        Toast.makeText(this, "Skin: " + Skin.NAMES[skin], Toast.LENGTH_SHORT).show();
+        recreate();
+    }
+
+    private void showSettingsMenu(final View returnFocus) {
+        String[] labels = {
+                "Ajustes do sistema",
+                "Wi-Fi",
+                "Bluetooth",
+                "Skins (atual: " + Skin.name() + ")",
+                "Fechar",
+        };
+        Runnable[] actions = {
+                new Runnable() {
+                    @Override public void run() {
+                        openSettings(Settings.ACTION_SETTINGS);
+                    }
+                },
+                new Runnable() {
+                    @Override public void run() {
+                        openSettings(Settings.ACTION_WIFI_SETTINGS);
+                    }
+                },
+                new Runnable() {
+                    @Override public void run() {
+                        openSettings(Settings.ACTION_BLUETOOTH_SETTINGS);
+                    }
+                },
+                new Runnable() {
+                    @Override public void run() { showSkinsMenu(returnFocus); }
+                },
+                null,
+        };
+        showMenu("Ajustes", labels, actions, returnFocus);
+    }
+
+    // ------------------------------------------------------------- timer/tela
+
+    private void showTimerMenu(View returnFocus) {
         final boolean night = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getBoolean("night_mode", false);
         String timerLabel = timerDeadline > System.currentTimeMillis()
@@ -2153,9 +2048,7 @@ public class MainActivity extends Activity {
                 },
                 null,
         };
-        View from = dockItems.isEmpty() ? null
-                : dockItems.get(Math.min(5, dockItems.size() - 1));
-        showMenu("Timer e tela", labels, actions, from);
+        showMenu("Timer e tela", labels, actions, returnFocus);
     }
 
     private String showcaseLabel() {
@@ -2220,7 +2113,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Roda sempre (mesmo com outro app na frente, se o processo viver). */
     private final Runnable timerRunnable = new Runnable() {
         @Override
         public void run() {
@@ -2249,7 +2141,6 @@ public class MainActivity extends Activity {
         }
     };
 
-    /** Dorme/desliga de verdade se a assinatura de plataforma permitir. */
     private void sleepProjector() {
         try {
             PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
@@ -2266,7 +2157,6 @@ public class MainActivity extends Activity {
             return;
         } catch (Exception ignored) {
         }
-        // Ultimo recurso: tela preta + aviso (documentado no relatorio).
         if (nightView != null) {
             nightView.setBackgroundColor(0xFF000000);
             nightView.setVisibility(View.VISIBLE);
@@ -2276,7 +2166,760 @@ public class MainActivity extends Activity {
                 Toast.LENGTH_LONG).show();
     }
 
-    // ------------------------------------------------- v1.1.0: clima
+    // ------------------------------------------------------------- busca
+
+    private void showSearch() {
+        if (searchOverlay == null) {
+            searchOverlay = buildSearch();
+            root.addView(searchOverlay);
+        }
+        searchOverlay.setVisibility(View.VISIBLE);
+        searchOverlay.bringToFront();
+        updateSearch();
+        if (searchFirstKey != null) {
+            searchFirstKey.post(new Runnable() {
+                @Override
+                public void run() {
+                    searchFirstKey.requestFocus();
+                }
+            });
+        }
+    }
+
+    private void hideSearch() {
+        if (searchOverlay != null) searchOverlay.setVisibility(View.GONE);
+        View target = overlayReturnFocus != null && overlayReturnFocus.isShown()
+                ? overlayReturnFocus : firstViewOf(currentScreen);
+        if (target != null) target.requestFocus();
+    }
+
+    private FrameLayout buildSearch() {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        overlay.setBackgroundColor(Skin.overlayScrim());
+        overlay.setVisibility(View.GONE);
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(Skin.marqueePanel(this, Skin.isNeon() ? 10 : 28));
+        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
+                Math.round(screenW * 0.9f), Math.round(screenH * 0.88f));
+        panelLp.gravity = Gravity.CENTER;
+        panel.setLayoutParams(panelLp);
+        panel.setPadding(Glass.dp(this, 36), Glass.dp(this, Skin.isNeon() ? 36 : 22),
+                Glass.dp(this, 36), Glass.dp(this, 22));
+        overlay.addView(panel);
+
+        TextView title = new TextView(this);
+        title.setText(Skin.display("Buscar"));
+        title.setTextSize(Skin.isNeon() ? 36 : 32);
+        title.setTextColor(Skin.isNeon() ? Skin.NEON_AMBER : Color.WHITE);
+        title.setTypeface(Skin.titleTypeface());
+        if (Skin.isNeon()) title.setLetterSpacing(0.12f);
+        title.setFocusable(false);
+        panel.addView(title);
+
+        searchQueryView = new TextView(this);
+        searchQueryView.setTextSize(26);
+        searchQueryView.setTextColor(Skin.accent());
+        searchQueryView.setTypeface(Skin.monoTypeface(true));
+        searchQueryView.setSingleLine(true);
+        searchQueryView.setEllipsize(TextUtils.TruncateAt.START);
+        searchQueryView.setFocusable(false);
+        searchQueryView.setPadding(Glass.dp(this, 18), Glass.dp(this, 10),
+                Glass.dp(this, 18), Glass.dp(this, 10));
+        searchQueryView.setBackground(Skin.panel(this, Skin.isNeon() ? 8 : 14, false));
+        LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        qLp.topMargin = Glass.dp(this, 12);
+        qLp.bottomMargin = Glass.dp(this, 16);
+        searchQueryView.setLayoutParams(qLp);
+        panel.addView(searchQueryView);
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.HORIZONTAL);
+        body.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        panel.addView(body);
+
+        LinearLayout keyboard = new LinearLayout(this);
+        keyboard.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams kbLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1.15f);
+        kbLp.rightMargin = Glass.dp(this, 32);
+        keyboard.setLayoutParams(kbLp);
+        body.addView(keyboard);
+
+        String[] rows = {"1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
+        List<List<View>> grid = new ArrayList<>();
+        for (String rowText : rows) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            List<View> rowViews = new ArrayList<>();
+            for (int i = 0; i < rowText.length(); i++) {
+                final char ch = rowText.charAt(i);
+                View key = searchKey(String.valueOf(ch), new Runnable() {
+                    @Override public void run() {
+                        searchQuery.append(ch);
+                        updateSearch();
+                    }
+                });
+                row.addView(key);
+                rowViews.add(key);
+                searchKeys.add(key);
+            }
+            if (rowText.startsWith("Z")) {
+                View del = searchKey("⌫", new Runnable() {
+                    @Override public void run() {
+                        if (searchQuery.length() > 0) {
+                            searchQuery.deleteCharAt(searchQuery.length() - 1);
+                            updateSearch();
+                        }
+                    }
+                });
+                row.addView(del);
+                rowViews.add(del);
+                searchKeys.add(del);
+            }
+            keyboard.addView(row);
+            grid.add(rowViews);
+        }
+        LinearLayout actionsRow = new LinearLayout(this);
+        actionsRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionsRow.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        List<View> actionViews = new ArrayList<>();
+        View space = searchKey("Espaço", new Runnable() {
+            @Override public void run() {
+                searchQuery.append(' ');
+                updateSearch();
+            }
+        });
+        View clear = searchKey("Limpar", new Runnable() {
+            @Override public void run() {
+                searchQuery.setLength(0);
+                updateSearch();
+            }
+        });
+        View close = searchKey("Fechar", new Runnable() {
+            @Override public void run() { hideSearch(); }
+        });
+        actionsRow.addView(space);
+        actionsRow.addView(clear);
+        actionsRow.addView(close);
+        actionViews.add(space);
+        actionViews.add(clear);
+        actionViews.add(close);
+        searchKeys.add(space);
+        searchKeys.add(clear);
+        searchKeys.add(close);
+        keyboard.addView(actionsRow);
+        grid.add(actionViews);
+        searchFirstKey = grid.get(0).get(0);
+
+        for (int r = 0; r < grid.size(); r++) {
+            List<View> row = grid.get(r);
+            for (int i = 0; i < row.size(); i++) {
+                View v = row.get(i);
+                v.setNextFocusLeftId(i == 0 ? v.getId() : row.get(i - 1).getId());
+                if (i < row.size() - 1) v.setNextFocusRightId(row.get(i + 1).getId());
+                if (r == 0) {
+                    v.setNextFocusUpId(v.getId());
+                } else {
+                    List<View> above = grid.get(r - 1);
+                    v.setNextFocusUpId(above.get(Math.min(i, above.size() - 1)).getId());
+                }
+                if (r == grid.size() - 1) {
+                    v.setNextFocusDownId(v.getId());
+                } else {
+                    List<View> below = grid.get(r + 1);
+                    v.setNextFocusDownId(below.get(Math.min(i, below.size() - 1)).getId());
+                }
+            }
+        }
+
+        ScrollView resultsScroll = new ScrollView(this);
+        resultsScroll.setFocusable(false);
+        resultsScroll.setVerticalScrollBarEnabled(true);
+        resultsScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        searchResultsBox = new LinearLayout(this);
+        searchResultsBox.setOrientation(LinearLayout.VERTICAL);
+        searchResultsBox.setPadding(0, Glass.dp(this, 4), Glass.dp(this, 14),
+                Glass.dp(this, 4));
+        resultsScroll.addView(searchResultsBox, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+        body.addView(resultsScroll);
+
+        TextView hint = new TextView(this);
+        hint.setText("Dica: também dá para digitar pelo teclado do Lil Controller. "
+                + "A busca dentro de cada app depende do app; o YouTube abre já buscando.");
+        hint.setTextSize(14);
+        hint.setTextColor(Skin.textSecondary());
+        hint.setTypeface(Skin.bodyTypeface(false));
+        hint.setFocusable(false);
+        hint.setPadding(0, Glass.dp(this, 12), 0, 0);
+        panel.addView(hint);
+        return overlay;
+    }
+
+    private View searchKey(String label, final Runnable action) {
+        final TextView key = new TextView(this);
+        key.setText(Skin.display(label));
+        key.setTextSize(label.length() > 1 ? 17 : 22);
+        key.setTextColor(Skin.textPrimary());
+        key.setTypeface(Skin.monoTypeface(true));
+        key.setGravity(Gravity.CENTER);
+        key.setFocusable(true);
+        key.setFocusableInTouchMode(true);
+        key.setId(View.generateViewId());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        lp.rightMargin = Glass.dp(this, 6);
+        lp.bottomMargin = Glass.dp(this, 6);
+        key.setLayoutParams(lp);
+        key.setBackground(Skin.panel(this, Skin.isNeon() ? 6 : 12, false));
+        key.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                v.setBackground(Skin.panel(MainActivity.this,
+                        Skin.isNeon() ? 6 : 12, hasFocus));
+                v.setElevation(hasFocus ? Glass.dp(MainActivity.this, 6) : 0);
+                key.setTextColor(hasFocus && Skin.isNeon()
+                        ? Skin.NEON_AMBER : Skin.textPrimary());
+            }
+        });
+        key.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                action.run();
+            }
+        });
+        return key;
+    }
+
+    private String normalize(String s) {
+        String n = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD);
+        return n.replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT);
+    }
+
+    private void updateSearch() {
+        String q = searchQuery.toString();
+        searchQueryView.setText(q.isEmpty() ? "Digite para buscar…" : q + "▌");
+        searchResultsBox.removeAllViews();
+        final List<View> results = new ArrayList<>();
+        String nq = normalize(q.trim());
+        int shown = 0;
+        for (final AppEntry e : allApps) {
+            if (!nq.isEmpty() && !normalize(e.label).contains(nq)) continue;
+            if (shown >= 8) break;
+            shown++;
+            TextView item = searchResultItem(e.label, new Runnable() {
+                @Override public void run() {
+                    hideSearch();
+                    launchApp(e.pkg);
+                }
+            });
+            searchResultsBox.addView(item);
+            results.add(item);
+        }
+        if (!q.trim().isEmpty()) {
+            final String term = q.trim();
+            TextView yt = searchResultItem("Buscar no YouTube: " + term,
+                    new Runnable() {
+                        @Override public void run() { searchOnYouTube(term); }
+                    });
+            searchResultsBox.addView(yt);
+            results.add(yt);
+            TextView store = searchResultItem("Buscar na Play Store: " + term,
+                    new Runnable() {
+                        @Override public void run() {
+                            try {
+                                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(
+                                        "market://search?q="
+                                                + URLEncoder.encode(term, "UTF-8")));
+                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                startActivity(i);
+                            } catch (Exception ex) {
+                                Toast.makeText(MainActivity.this,
+                                        R.string.cannot_open, Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                    });
+            searchResultsBox.addView(store);
+            results.add(store);
+        }
+        for (int i = 0; i < results.size(); i++) {
+            View v = results.get(i);
+            v.setNextFocusUpId(i == 0 ? v.getId() : results.get(i - 1).getId());
+            v.setNextFocusDownId(i == results.size() - 1 ? v.getId()
+                    : results.get(i + 1).getId());
+            v.setNextFocusRightId(v.getId());
+            if (searchFirstKey != null) v.setNextFocusLeftId(searchFirstKey.getId());
+        }
+        if (!results.isEmpty()) {
+            for (View key : searchKeys) {
+                int right = key.getNextFocusRightId();
+                if (right == View.NO_ID || right == key.getId()
+                        || searchResultsBox.findViewById(right) == null
+                        && !isSearchKey(right)) {
+                    key.setNextFocusRightId(results.get(0).getId());
+                }
+            }
+        }
+    }
+
+    private boolean isSearchKey(int id) {
+        for (View k : searchKeys) if (k.getId() == id) return true;
+        return false;
+    }
+
+    private TextView searchResultItem(String label, final Runnable action) {
+        TextView item = menuItem(label);
+        item.setTextSize(19);
+        item.setSingleLine(true);
+        item.setEllipsize(TextUtils.TruncateAt.END);
+        item.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                action.run();
+            }
+        });
+        return item;
+    }
+
+    private void searchOnYouTube(String term) {
+        try {
+            String url = "https://www.youtube.com/results?search_query="
+                    + URLEncoder.encode(term, "UTF-8");
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            if (launchIntent("org.smarttube.stable") != null) {
+                i.setPackage("org.smarttube.stable");
+            } else if (launchIntent("com.google.android.youtube.tv") != null) {
+                i.setPackage("com.google.android.youtube.tv");
+            }
+            startActivity(i);
+        } catch (Exception e) {
+            Toast.makeText(this, R.string.cannot_open, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+    // ------------------------------------------------- tutorial Lil Controller
+
+    private void showControllerTutorial() {
+        if (tutorialOverlay == null) {
+            tutorialOverlay = buildControllerTutorial();
+            root.addView(tutorialOverlay);
+        }
+        tutorialOverlay.setVisibility(View.VISIBLE);
+        tutorialOverlay.bringToFront();
+        if (tutorialScroll != null) tutorialScroll.scrollTo(0, 0);
+        final View first = tutorialFirstStep != null
+                ? tutorialFirstStep : tutorialCloseBtn;
+        if (first != null) {
+            first.post(new Runnable() {
+                @Override
+                public void run() {
+                    first.requestFocus();
+                }
+            });
+        }
+    }
+
+    private void hideControllerTutorial() {
+        if (tutorialOverlay != null) tutorialOverlay.setVisibility(View.GONE);
+        View target = overlayReturnFocus != null && overlayReturnFocus.isShown()
+                ? overlayReturnFocus : firstViewOf(currentScreen);
+        if (target != null) target.requestFocus();
+    }
+
+    private TextView tutorialStep(String text) {
+        TextView tv = new TextView(this);
+        tv.setText(text);
+        tv.setTextSize(18);
+        tv.setLineSpacing(0, 1.15f);
+        tv.setTextColor(Skin.textPrimary());
+        tv.setTypeface(Skin.bodyTypeface(false));
+        tv.setFocusable(true);
+        tv.setFocusableInTouchMode(true);
+        tv.setId(View.generateViewId());
+        tv.setPadding(Glass.dp(this, 18), Glass.dp(this, 12),
+                Glass.dp(this, 18), Glass.dp(this, 12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = Glass.dp(this, 8);
+        tv.setLayoutParams(lp);
+        tv.setBackground(Skin.panel(this, Skin.isNeon() ? 8 : 14, false));
+        tv.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                v.setBackground(Skin.panel(MainActivity.this,
+                        Skin.isNeon() ? 8 : 14, hasFocus));
+                v.setElevation(hasFocus ? Glass.dp(MainActivity.this, 6) : 0);
+            }
+        });
+        return tv;
+    }
+
+    private FrameLayout buildControllerTutorial() {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        overlay.setBackgroundColor(Skin.overlayScrim());
+        overlay.setVisibility(View.GONE);
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.HORIZONTAL);
+        panel.setBackground(Skin.marqueePanel(this, Skin.isNeon() ? 10 : 28));
+        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
+                Math.round(screenW * 0.86f), Math.round(screenH * 0.88f));
+        panelLp.gravity = Gravity.CENTER;
+        panel.setLayoutParams(panelLp);
+        panel.setPadding(Glass.dp(this, 36), Glass.dp(this, Skin.isNeon() ? 38 : 22),
+                Glass.dp(this, 36), Glass.dp(this, 22));
+        overlay.addView(panel);
+
+        LinearLayout left = new LinearLayout(this);
+        left.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams leftLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        leftLp.rightMargin = Glass.dp(this, 36);
+        left.setLayoutParams(leftLp);
+        panel.addView(left);
+
+        TextView title = new TextView(this);
+        title.setText(Skin.display("Lil Controller"));
+        title.setTextSize(Skin.isNeon() ? 38 : 34);
+        title.setTextColor(Skin.isNeon() ? Skin.NEON_AMBER : Color.WHITE);
+        title.setTypeface(Skin.titleTypeface());
+        if (Skin.isNeon()) title.setLetterSpacing(0.1f);
+        title.setFocusable(false);
+        left.addView(title);
+
+        TextView subtitle = new TextView(this);
+        subtitle.setText("Controle o projetor pelo celular: D-pad, mídia, "
+                + "teclado e atalhos, sem precisar do controle físico. "
+                + "Use o D-pad para descer pelos passos.");
+        subtitle.setTextSize(17);
+        subtitle.setLineSpacing(0, 1.15f);
+        subtitle.setTextColor(Skin.textSecondary());
+        subtitle.setTypeface(Skin.bodyTypeface(false));
+        subtitle.setFocusable(false);
+        subtitle.setPadding(0, Glass.dp(this, 8), 0, Glass.dp(this, 16));
+        left.addView(subtitle);
+
+        tutorialScroll = new ScrollView(this);
+        tutorialScroll.setFocusable(false);
+        tutorialScroll.setVerticalScrollBarEnabled(true);
+        tutorialScroll.setScrollbarFadingEnabled(false);
+        tutorialScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        left.addView(tutorialScroll);
+
+        LinearLayout stepsBox = new LinearLayout(this);
+        stepsBox.setOrientation(LinearLayout.VERTICAL);
+        stepsBox.setPadding(0, Glass.dp(this, 4), Glass.dp(this, 14),
+                Glass.dp(this, 4));
+        tutorialScroll.addView(stepsBox, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+
+        String[] steps = {
+                "1. Aponte a câmera do celular para o QR code ao lado "
+                        + "(ou digite o endereço escrito abaixo dele).",
+                "2. Toque no link e baixe o arquivo LilController.apk.",
+                "3. Abra o arquivo e permita a instalação (se o Android "
+                        + "perguntar, toque em \u201cInstalar mesmo assim\u201d).",
+                "4. Abra o Lil Controller com o celular na mesma rede "
+                        + "Wi-Fi do projetor — ele conecta sozinho.",
+                "5. Use o D-pad, os botões de mídia e o teclado do celular "
+                        + "para comandar a Lil TV.",
+                "Pronto! Para fechar esta tela, desça até o botão Fechar "
+                        + "ou pressione VOLTAR no controle.",
+        };
+        final List<TextView> stepViews = new ArrayList<>();
+        for (String step : steps) {
+            TextView tv = tutorialStep(step);
+            stepsBox.addView(tv);
+            stepViews.add(tv);
+        }
+        tutorialFirstStep = stepViews.get(0);
+
+        LinearLayout qrCol = new LinearLayout(this);
+        qrCol.setOrientation(LinearLayout.VERTICAL);
+        qrCol.setGravity(Gravity.CENTER_HORIZONTAL);
+        qrCol.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        panel.addView(qrCol);
+
+        FrameLayout qrCard = new FrameLayout(this);
+        qrCard.setBackground(Skin.isNeon()
+                ? Skin.panel(this, 8, false)
+                : Glass.liquidGlass(this, 20, Glass.NEUTRO));
+        int qrSize = Math.round(screenH * 0.33f);
+        qrCard.setLayoutParams(new LinearLayout.LayoutParams(qrSize, qrSize));
+        qrCard.setPadding(Glass.dp(this, 14), Glass.dp(this, 14),
+                Glass.dp(this, 14), Glass.dp(this, 14));
+        ImageView qr = new ImageView(this);
+        qr.setImageResource(R.drawable.qr_lil_controller);
+        qr.setScaleType(ImageView.ScaleType.FIT_CENTER);
+        qr.setFocusable(false);
+        qrCard.addView(qr, new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        qrCol.addView(qrCard);
+
+        TextView qrLabel = new TextView(this);
+        qrLabel.setText("Aponte a câmera do celular");
+        qrLabel.setTextSize(16);
+        qrLabel.setTextColor(Skin.textSecondary());
+        qrLabel.setTypeface(Skin.bodyTypeface(false));
+        qrLabel.setGravity(Gravity.CENTER);
+        qrLabel.setFocusable(false);
+        qrLabel.setPadding(0, Glass.dp(this, 8), 0, Glass.dp(this, 10));
+        qrCol.addView(qrLabel);
+
+        TextView linkHint = new TextView(this);
+        linkHint.setText("Sem câmera? Digite este endereço\nno navegador do celular:");
+        linkHint.setTextSize(15);
+        linkHint.setLineSpacing(0, 1.15f);
+        linkHint.setTextColor(Skin.textSecondary());
+        linkHint.setTypeface(Skin.bodyTypeface(false));
+        linkHint.setGravity(Gravity.CENTER);
+        linkHint.setFocusable(false);
+        qrCol.addView(linkHint);
+
+        TextView link = new TextView(this);
+        link.setText("github.com/robyy2k/\nlil-tv/releases");
+        link.setTextSize(19);
+        link.setLineSpacing(0, 1.15f);
+        link.setTextColor(Skin.accent());
+        link.setTypeface(Skin.monoTypeface(true));
+        link.setGravity(Gravity.CENTER);
+        link.setFocusable(false);
+        link.setPadding(Glass.dp(this, 16), Glass.dp(this, 8),
+                Glass.dp(this, 16), Glass.dp(this, 8));
+        link.setBackground(Skin.panel(this, Skin.isNeon() ? 8 : 14, false));
+        LinearLayout.LayoutParams linkLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        linkLp.topMargin = Glass.dp(this, 8);
+        linkLp.bottomMargin = Glass.dp(this, 10);
+        link.setLayoutParams(linkLp);
+        qrCol.addView(link);
+
+        View spacer = new View(this);
+        spacer.setLayoutParams(new LinearLayout.LayoutParams(1, 0, 1f));
+        spacer.setFocusable(false);
+        qrCol.addView(spacer);
+
+        TextView close = new TextView(this);
+        close.setText(Skin.display("Fechar"));
+        close.setTextSize(18);
+        close.setTextColor(Skin.textPrimary());
+        close.setTypeface(Skin.bodyTypeface(true));
+        close.setGravity(Gravity.CENTER);
+        close.setFocusable(true);
+        close.setFocusableInTouchMode(true);
+        close.setId(View.generateViewId());
+        close.setPadding(Glass.dp(this, 44), Glass.dp(this, 11),
+                Glass.dp(this, 44), Glass.dp(this, 11));
+        close.setBackground(Skin.panel(this, Skin.isNeon() ? 8 : 14, false));
+        close.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                v.setBackground(Skin.panel(MainActivity.this,
+                        Skin.isNeon() ? 8 : 14, hasFocus));
+                v.setElevation(hasFocus ? Glass.dp(MainActivity.this, 6) : 0);
+            }
+        });
+        close.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                hideControllerTutorial();
+            }
+        });
+        tutorialCloseBtn = close;
+        qrCol.addView(close);
+
+        for (int i = 0; i < stepViews.size(); i++) {
+            TextView tv = stepViews.get(i);
+            tv.setNextFocusUpId(i == 0 ? tv.getId() : stepViews.get(i - 1).getId());
+            tv.setNextFocusDownId(i == stepViews.size() - 1
+                    ? close.getId() : stepViews.get(i + 1).getId());
+            tv.setNextFocusRightId(close.getId());
+            tv.setNextFocusLeftId(tv.getId());
+        }
+        close.setNextFocusUpId(stepViews.get(stepViews.size() - 1).getId());
+        close.setNextFocusDownId(close.getId());
+        close.setNextFocusRightId(close.getId());
+        close.setNextFocusLeftId(stepViews.get(stepViews.size() - 1).getId());
+        return overlay;
+    }
+
+    // ------------------------------------------------------------- fundo/showcase
+
+    private void requestStoragePermission() {
+        if (checkSelfPermission(Manifest.permission.READ_EXTERNAL_STORAGE)
+                != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(
+                    new String[]{Manifest.permission.READ_EXTERNAL_STORAGE}, REQ_STORAGE);
+        }
+    }
+
+    private void loadWallpaper() {
+        Bitmap bmp = null;
+        try {
+            File f = new File(WALLPAPER);
+            if (f.exists()) {
+                BitmapFactory.Options bounds = new BitmapFactory.Options();
+                bounds.inJustDecodeBounds = true;
+                BitmapFactory.decodeFile(WALLPAPER, bounds);
+                BitmapFactory.Options opts = new BitmapFactory.Options();
+                opts.inSampleSize = Math.max(1, bounds.outWidth / 1920);
+                bmp = BitmapFactory.decodeFile(WALLPAPER, opts);
+            }
+        } catch (Exception | OutOfMemoryError e) {
+            bmp = null;
+        }
+        if (bmp != null) {
+            bgView.setImageBitmap(bmp);
+            root.setBackground(null);
+        } else {
+            bgView.setImageDrawable(null);
+            root.setBackground(Skin.fallbackBackground());
+        }
+    }
+
+    private void initShowcase() {
+        showcaseFiles.clear();
+        for (String[] item : SHOWCASE) {
+            File f = new File(SHOWCASE_DIR + item[1]);
+            if (f.exists() && f.length() > 0) showcaseFiles.add(item[1]);
+        }
+        if (showcaseFiles.isEmpty()) {
+            showcaseTitle.setText(Skin.isNeon() ? "LIL TV" : "");
+            showcaseSummary.setText(Skin.isNeon()
+                    ? "Escolha um favorito ou abra o menu com ◀" : "");
+            return;
+        }
+        startShowcase();
+    }
+
+    private void startShowcase() {
+        if (showcaseRunning || showcaseFiles.isEmpty()) return;
+        if (showcaseIndex < 0) {
+            // Primeira imagem entra mesmo com a rotacao parada.
+            showcaseRunning = true;
+            handler.removeCallbacks(showcaseRunnable);
+            handler.post(showcaseRunnable);
+            return;
+        }
+        if (showcaseIntervalMs <= 0) return;
+        showcaseRunning = true;
+        handler.removeCallbacks(showcaseRunnable);
+        handler.postDelayed(showcaseRunnable, showcaseIntervalMs);
+    }
+
+    private void stopShowcase() {
+        showcaseRunning = false;
+        handler.removeCallbacks(showcaseRunnable);
+    }
+
+    private final Runnable showcaseRunnable = new Runnable() {
+        @Override
+        public void run() {
+            if (!showcaseRunning) return;
+            advanceShowcase();
+            if (showcaseIntervalMs > 0) {
+                handler.postDelayed(showcaseRunnable, showcaseIntervalMs);
+            } else {
+                showcaseRunning = false;
+            }
+        }
+    };
+
+    private void advanceShowcase() {
+        if (showcaseFiles.isEmpty()) return;
+        final int start = (showcaseIndex + 1) % showcaseFiles.size();
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                Bitmap bmp = null;
+                int idx = start;
+                for (int tried = 0; tried < showcaseFiles.size(); tried++) {
+                    bmp = decodeShowcase(SHOWCASE_DIR + showcaseFiles.get(idx));
+                    if (bmp != null) break;
+                    idx = (idx + 1) % showcaseFiles.size();
+                }
+                if (bmp == null) return;
+                final Bitmap ready = bmp;
+                final int readyIdx = idx;
+                handler.post(new Runnable() {
+                    @Override
+                    public void run() {
+                        applyShowcase(ready, readyIdx);
+                    }
+                });
+            }
+        }).start();
+    }
+
+    private Bitmap decodeShowcase(String path) {
+        try {
+            BitmapFactory.Options bounds = new BitmapFactory.Options();
+            bounds.inJustDecodeBounds = true;
+            BitmapFactory.decodeFile(path, bounds);
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null;
+            BitmapFactory.Options opts = new BitmapFactory.Options();
+            opts.inSampleSize = Math.max(1, bounds.outWidth / 1920);
+            opts.inPreferredConfig = Bitmap.Config.ARGB_8888;
+            return BitmapFactory.decodeFile(path, opts);
+        } catch (Exception | OutOfMemoryError e) {
+            return null;
+        }
+    }
+
+    private void applyShowcase(Bitmap bmp, int fileIdx) {
+        final ImageView back = showcaseFrontIsA ? showcaseB : showcaseA;
+        final ImageView front = showcaseFrontIsA ? showcaseA : showcaseB;
+        Bitmap oldBack = showcaseFrontIsA ? showcaseBmpB : showcaseBmpA;
+        if (oldBack != null && !oldBack.isRecycled()) oldBack.recycle();
+        if (showcaseFrontIsA) showcaseBmpB = bmp;
+        else showcaseBmpA = bmp;
+        back.setImageBitmap(bmp);
+        back.setAlpha(0f);
+
+        String[] item = findShowcaseItem(showcaseFiles.get(fileIdx));
+        if (item != null) {
+            showcaseTitle.setText(item[0]);
+            showcaseSummary.setText(item[2]);
+        }
+        showcaseIndex = fileIdx;
+
+        back.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        front.setLayerType(View.LAYER_TYPE_HARDWARE, null);
+        back.animate().alpha(1f).setDuration(SHOWCASE_FADE_MS).start();
+        front.animate().alpha(0f).setDuration(SHOWCASE_FADE_MS)
+                .withEndAction(new Runnable() {
+                    @Override
+                    public void run() {
+                        back.setLayerType(View.LAYER_TYPE_NONE, null);
+                        front.setLayerType(View.LAYER_TYPE_NONE, null);
+                    }
+                }).start();
+        showcaseFrontIsA = !showcaseFrontIsA;
+    }
+
+    private static String[] findShowcaseItem(String file) {
+        for (String[] item : SHOWCASE) {
+            if (item[1].equals(file)) return item;
+        }
+        return null;
+    }
+
+    // ------------------------------------------------------------- clima
 
     private final Runnable weatherRunnable = new Runnable() {
         @Override
@@ -2288,7 +2931,6 @@ public class MainActivity extends Activity {
 
     /** Clima de Sao Luis via Open-Meteo (sem chave), cache em prefs. */
     private void fetchWeather() {
-        // Cache primeiro: aparece na hora, mesmo sem internet.
         String cached = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
                 .getString("weather_text", null);
         if (cached != null && weatherView != null) {
@@ -2340,384 +2982,10 @@ public class MainActivity extends Activity {
                         }
                     });
                 } catch (Exception ignored) {
-                    // Sem internet: fica o cache ou some, sem quebrar.
                 }
             }
         }).start();
     }
-
-    // ------------------------------------------------- v1.1.0: busca
-
-    private void showSearch() {
-        if (searchOverlay == null) {
-            searchOverlay = buildSearch();
-            root.addView(searchOverlay);
-        }
-        searchOverlay.setVisibility(View.VISIBLE);
-        searchOverlay.bringToFront();
-        updateSearch();
-        if (searchFirstKey != null) {
-            searchFirstKey.post(new Runnable() {
-                @Override
-                public void run() {
-                    searchFirstKey.requestFocus();
-                }
-            });
-        }
-    }
-
-    private void hideSearch() {
-        if (searchOverlay != null) searchOverlay.setVisibility(View.GONE);
-        if (!dockItems.isEmpty()) dockItems.get(0).requestFocus();
-    }
-
-    private FrameLayout buildSearch() {
-        FrameLayout overlay = new FrameLayout(this);
-        overlay.setLayoutParams(new FrameLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.MATCH_PARENT));
-        overlay.setBackgroundColor(0xE6050710);
-        overlay.setVisibility(View.GONE);
-
-        LinearLayout panel = new LinearLayout(this);
-        panel.setOrientation(LinearLayout.VERTICAL);
-        panel.setBackground(Glass.liquidGlass(this, 28, Glass.FRIO));
-        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
-                Math.round(screenW * 0.9f), Math.round(screenH * 0.88f));
-        panelLp.gravity = Gravity.CENTER;
-        panel.setLayoutParams(panelLp);
-        panel.setPadding(Glass.dp(this, 36), Glass.dp(this, 22),
-                Glass.dp(this, 36), Glass.dp(this, 22));
-        overlay.addView(panel);
-
-        TextView title = new TextView(this);
-        title.setText("Buscar");
-        title.setTextSize(32);
-        title.setTextColor(Color.WHITE);
-        title.setTypeface(null, android.graphics.Typeface.BOLD);
-        title.setFocusable(false);
-        panel.addView(title);
-
-        searchQueryView = new TextView(this);
-        searchQueryView.setTextSize(26);
-        searchQueryView.setTextColor(0xFF7DD3FC);
-        searchQueryView.setTypeface(null, android.graphics.Typeface.BOLD);
-        searchQueryView.setSingleLine(true);
-        searchQueryView.setEllipsize(TextUtils.TruncateAt.START);
-        searchQueryView.setFocusable(false);
-        searchQueryView.setPadding(Glass.dp(this, 18), Glass.dp(this, 10),
-                Glass.dp(this, 18), Glass.dp(this, 10));
-        searchQueryView.setBackground(Glass.liquidGlass(this, 14, Glass.NEUTRO));
-        LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        qLp.topMargin = Glass.dp(this, 12);
-        qLp.bottomMargin = Glass.dp(this, 16);
-        searchQueryView.setLayoutParams(qLp);
-        panel.addView(searchQueryView);
-
-        LinearLayout body = new LinearLayout(this);
-        body.setOrientation(LinearLayout.HORIZONTAL);
-        body.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        panel.addView(body);
-
-        // Teclado na tela (D-pad) — tambem aceita o teclado do celular.
-        LinearLayout keyboard = new LinearLayout(this);
-        keyboard.setOrientation(LinearLayout.VERTICAL);
-        LinearLayout.LayoutParams kbLp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.MATCH_PARENT, 1.15f);
-        kbLp.rightMargin = Glass.dp(this, 32);
-        keyboard.setLayoutParams(kbLp);
-        body.addView(keyboard);
-
-        String[] rows = {"1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
-        List<List<View>> grid = new ArrayList<>();
-        for (String rowText : rows) {
-            LinearLayout row = new LinearLayout(this);
-            row.setOrientation(LinearLayout.HORIZONTAL);
-            row.setLayoutParams(new LinearLayout.LayoutParams(
-                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-            List<View> rowViews = new ArrayList<>();
-            for (int i = 0; i < rowText.length(); i++) {
-                final char ch = rowText.charAt(i);
-                View key = searchKey(String.valueOf(ch), new Runnable() {
-                    @Override public void run() {
-                        searchQuery.append(ch);
-                        updateSearch();
-                    }
-                });
-                row.addView(key);
-                rowViews.add(key);
-                searchKeys.add(key);
-            }
-            if (rowText.startsWith("Z")) {
-                View del = searchKey("⌫", new Runnable() {
-                    @Override public void run() {
-                        if (searchQuery.length() > 0) {
-                            searchQuery.deleteCharAt(searchQuery.length() - 1);
-                            updateSearch();
-                        }
-                    }
-                });
-                row.addView(del);
-                rowViews.add(del);
-                searchKeys.add(del);
-            }
-            keyboard.addView(row);
-            grid.add(rowViews);
-        }
-        // Linha de acoes do teclado.
-        LinearLayout actionsRow = new LinearLayout(this);
-        actionsRow.setOrientation(LinearLayout.HORIZONTAL);
-        actionsRow.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
-        List<View> actionViews = new ArrayList<>();
-        View space = searchKey("Espaço", new Runnable() {
-            @Override public void run() {
-                searchQuery.append(' ');
-                updateSearch();
-            }
-        });
-        View clear = searchKey("Limpar", new Runnable() {
-            @Override public void run() {
-                searchQuery.setLength(0);
-                updateSearch();
-            }
-        });
-        View close = searchKey("Fechar", new Runnable() {
-            @Override public void run() { hideSearch(); }
-        });
-        actionsRow.addView(space);
-        actionsRow.addView(clear);
-        actionsRow.addView(close);
-        actionViews.add(space);
-        actionViews.add(clear);
-        actionViews.add(close);
-        searchKeys.add(space);
-        searchKeys.add(clear);
-        searchKeys.add(close);
-        keyboard.addView(actionsRow);
-        grid.add(actionViews);
-        searchFirstKey = grid.get(0).get(0);
-
-        // Fiacao do teclado: grade explicita, direita da ultima coluna
-        // vai para os resultados (atualizado em updateSearch).
-        for (int r = 0; r < grid.size(); r++) {
-            List<View> row = grid.get(r);
-            for (int i = 0; i < row.size(); i++) {
-                View v = row.get(i);
-                v.setNextFocusLeftId(i == 0 ? v.getId() : row.get(i - 1).getId());
-                if (i < row.size() - 1) v.setNextFocusRightId(row.get(i + 1).getId());
-                if (r == 0) {
-                    v.setNextFocusUpId(v.getId());
-                } else {
-                    List<View> above = grid.get(r - 1);
-                    v.setNextFocusUpId(above.get(Math.min(i, above.size() - 1)).getId());
-                }
-                if (r == grid.size() - 1) {
-                    v.setNextFocusDownId(v.getId());
-                } else {
-                    List<View> below = grid.get(r + 1);
-                    v.setNextFocusDownId(below.get(Math.min(i, below.size() - 1)).getId());
-                }
-            }
-        }
-
-        // Resultados: apps filtrados + buscar o termo fora.
-        ScrollView resultsScroll = new ScrollView(this);
-        resultsScroll.setFocusable(false);
-        resultsScroll.setVerticalScrollBarEnabled(true);
-        resultsScroll.setLayoutParams(new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
-        searchResultsBox = new LinearLayout(this);
-        searchResultsBox.setOrientation(LinearLayout.VERTICAL);
-        searchResultsBox.setPadding(0, Glass.dp(this, 4), Glass.dp(this, 14),
-                Glass.dp(this, 4));
-        resultsScroll.addView(searchResultsBox, new ScrollView.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT));
-        body.addView(resultsScroll);
-
-        TextView hint = new TextView(this);
-        hint.setText("Dica: também dá para digitar pelo teclado do Lil Controller. "
-                + "A busca dentro de cada app depende do app; o YouTube abre já buscando.");
-        hint.setTextSize(14);
-        hint.setTextColor(0x99FFFFFF);
-        hint.setFocusable(false);
-        hint.setPadding(0, Glass.dp(this, 12), 0, 0);
-        panel.addView(hint);
-
-        return overlay;
-    }
-
-    private View searchKey(String label, final Runnable action) {
-        TextView key = new TextView(this);
-        key.setText(label);
-        key.setTextSize(label.length() > 1 ? 17 : 22);
-        key.setTextColor(Color.WHITE);
-        key.setTypeface(null, android.graphics.Typeface.BOLD);
-        key.setGravity(Gravity.CENTER);
-        key.setFocusable(true);
-        key.setFocusableInTouchMode(true);
-        key.setId(View.generateViewId());
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
-        lp.rightMargin = Glass.dp(this, 6);
-        lp.bottomMargin = Glass.dp(this, 6);
-        key.setLayoutParams(lp);
-        key.setBackground(Glass.liquidGlass(this, 12, Glass.FRIO));
-        key.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            @Override
-            public void onFocusChange(View v, boolean hasFocus) {
-                v.setBackground(hasFocus
-                        ? Glass.liquidGlassFocused(MainActivity.this, 12, Glass.FRIO)
-                        : Glass.liquidGlass(MainActivity.this, 12, Glass.FRIO));
-                v.setElevation(hasFocus ? Glass.dp(MainActivity.this, 6) : 0);
-            }
-        });
-        key.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                action.run();
-            }
-        });
-        return key;
-    }
-
-    private String normalize(String s) {
-        String n = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD);
-        return n.replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT);
-    }
-
-    private void updateSearch() {
-        String q = searchQuery.toString();
-        searchQueryView.setText(q.isEmpty() ? "Digite para buscar…" : q + "▌");
-        searchResultsBox.removeAllViews();
-        final List<View> results = new ArrayList<>();
-        String nq = normalize(q.trim());
-        int shown = 0;
-        for (final AppEntry e : allApps) {
-            if (!nq.isEmpty() && !normalize(e.label).contains(nq)) continue;
-            if (shown >= 8) break;
-            shown++;
-            TextView item = searchResultItem(e.label, new Runnable() {
-                @Override public void run() {
-                    hideSearch();
-                    launchApp(e.pkg);
-                }
-            });
-            searchResultsBox.addView(item);
-            results.add(item);
-        }
-        if (!q.trim().isEmpty()) {
-            final String term = q.trim();
-            TextView yt = searchResultItem("▶  Buscar no YouTube: " + term,
-                    new Runnable() {
-                        @Override public void run() { searchOnYouTube(term); }
-                    });
-            searchResultsBox.addView(yt);
-            results.add(yt);
-            TextView store = searchResultItem("Buscar na Play Store: " + term,
-                    new Runnable() {
-                        @Override public void run() {
-                            try {
-                                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(
-                                        "market://search?q=" + URLEncoder.encode(term, "UTF-8")));
-                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-                                startActivity(i);
-                            } catch (Exception ex) {
-                                Toast.makeText(MainActivity.this,
-                                        R.string.cannot_open, Toast.LENGTH_SHORT).show();
-                            }
-                        }
-                    });
-            searchResultsBox.addView(store);
-            results.add(store);
-        }
-        // Fiacao dos resultados + ponte teclado -> resultados.
-        for (int i = 0; i < results.size(); i++) {
-            View v = results.get(i);
-            v.setNextFocusUpId(i == 0 ? v.getId() : results.get(i - 1).getId());
-            v.setNextFocusDownId(i == results.size() - 1 ? v.getId()
-                    : results.get(i + 1).getId());
-            v.setNextFocusRightId(v.getId());
-            if (searchFirstKey != null) v.setNextFocusLeftId(searchFirstKey.getId());
-        }
-        if (!results.isEmpty()) {
-            // Ultima coluna de cada linha do teclado aponta p/ resultados.
-            for (View key : searchKeys) {
-                // So redireciona quem ja apontava para si mesmo na direita
-                // (fim de linha) ou para um resultado antigo.
-                int right = key.getNextFocusRightId();
-                if (right == View.NO_ID || right == key.getId()
-                        || searchResultsBox.findViewById(right) == null
-                        && !isSearchKey(right)) {
-                    key.setNextFocusRightId(results.get(0).getId());
-                }
-            }
-        }
-    }
-
-    private boolean isSearchKey(int id) {
-        for (View k : searchKeys) if (k.getId() == id) return true;
-        return false;
-    }
-
-    private TextView searchResultItem(String label, final Runnable action) {
-        TextView item = new TextView(this);
-        item.setText(label);
-        item.setTextSize(19);
-        item.setTextColor(Color.WHITE);
-        item.setSingleLine(true);
-        item.setEllipsize(TextUtils.TruncateAt.END);
-        item.setFocusable(true);
-        item.setFocusableInTouchMode(true);
-        item.setId(View.generateViewId());
-        item.setPadding(Glass.dp(this, 18), Glass.dp(this, 12),
-                Glass.dp(this, 18), Glass.dp(this, 12));
-        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT,
-                ViewGroup.LayoutParams.WRAP_CONTENT);
-        lp.bottomMargin = Glass.dp(this, 8);
-        item.setLayoutParams(lp);
-        item.setBackground(Glass.liquidGlass(this, 14, Glass.FRIO));
-        item.setOnFocusChangeListener(new View.OnFocusChangeListener() {
-            @Override
-            public void onFocusChange(View v, boolean hasFocus) {
-                v.setBackground(hasFocus
-                        ? Glass.liquidGlassFocused(MainActivity.this, 14, Glass.FRIO)
-                        : Glass.liquidGlass(MainActivity.this, 14, Glass.FRIO));
-                v.setElevation(hasFocus ? Glass.dp(MainActivity.this, 6) : 0);
-            }
-        });
-        item.setOnClickListener(new View.OnClickListener() {
-            @Override
-            public void onClick(View v) {
-                action.run();
-            }
-        });
-        return item;
-    }
-
-    private void searchOnYouTube(String term) {
-        try {
-            String url = "https://www.youtube.com/results?search_query="
-                    + URLEncoder.encode(term, "UTF-8");
-            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
-            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
-            // SmartTube/YouTube TV abrem ja na busca; senao, navegador.
-            if (launchIntent("org.smarttube.stable") != null) {
-                i.setPackage("org.smarttube.stable");
-            } else if (launchIntent("com.google.android.youtube.tv") != null) {
-                i.setPackage("com.google.android.youtube.tv");
-            }
-            startActivity(i);
-        } catch (Exception e) {
-            Toast.makeText(this, R.string.cannot_open, Toast.LENGTH_SHORT).show();
-        }
-    }
-
 
     // ------------------------------------------------------------- hardware/tick
 
@@ -2737,12 +3005,13 @@ public class MainActivity extends Activity {
             int cpu = hw.cpuPercent();
             int ram = hw.ramPercent(this);
             int espaco = hw.espacoPercent();
-            hwTemp.setText("Temp " + (temp < 0 ? "—" : temp + "°C"));
-            hwCpu.setText("CPU " + (cpu < 0 ? "—" : cpu + "%"));
-            hwRam.setText("RAM " + (ram < 0 ? "—" : ram + "%"));
-            hwEspaco.setText("Espaço " + (espaco < 0 ? "—" : espaco + "%"));
-            hwNet.setText("Internet " + netText);
-            hwTemp.setTextColor(temp > 85 ? 0xFFF87171 : 0xCCFFFFFF);
+            hwTemp.setText(label("Temp ", temp < 0 ? "—" : temp + "°C"));
+            hwCpu.setText(label("CPU ", cpu < 0 ? "—" : cpu + "%"));
+            hwRam.setText(label("RAM ", ram < 0 ? "—" : ram + "%"));
+            hwEspaco.setText(label("Espaço ", espaco < 0 ? "—" : espaco + "%"));
+            hwNet.setText(label("Internet ", netText));
+            hwTemp.setTextColor(temp > 85 ? 0xFFF87171
+                    : Skin.isNeon() ? Skin.withAlpha(Skin.NEON_CYAN, 200) : 0xCCFFFFFF);
             if (temp > 85 && System.currentTimeMillis() - lastTempWarn > 5 * 60_000) {
                 lastTempWarn = System.currentTimeMillis();
                 tempBanner.setText("Temperatura alta: " + temp
@@ -2757,8 +3026,12 @@ public class MainActivity extends Activity {
                 }, 8000);
             }
         } catch (Exception ignored) {
-            // Indicadores nunca derrubam a tela.
         }
+    }
+
+    private String label(String prefix, String value) {
+        String s = prefix + value;
+        return Skin.isNeon() ? s.toUpperCase(Locale.ROOT) : s;
     }
 
     private void updateDateAndStatus() {
@@ -2783,7 +3056,6 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Teste de internet ao abrir e a cada 60s, em thread de fundo. */
     private void maybeTestInternet() {
         long now = System.currentTimeMillis();
         if (netRunning || now - lastNetTest < NET_INTERVAL_MS) return;
@@ -2800,7 +3072,7 @@ public class MainActivity extends Activity {
                             netText = mbps < 10
                                     ? String.format(Locale.US, "%.1f Mbps", mbps)
                                     : Math.round(mbps) + " Mbps";
-                            hwNet.setText("Internet " + netText);
+                            hwNet.setText(label("Internet ", netText));
                             netRunning = false;
                         }
                     });
@@ -2809,7 +3081,7 @@ public class MainActivity extends Activity {
                         @Override
                         public void run() {
                             netText = "—";
-                            hwNet.setText("Internet —");
+                            hwNet.setText(label("Internet ", netText));
                             netRunning = false;
                         }
                     });
