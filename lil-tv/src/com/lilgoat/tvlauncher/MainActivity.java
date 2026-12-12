@@ -2,6 +2,8 @@ package com.lilgoat.tvlauncher;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.usage.UsageStats;
+import android.app.usage.UsageStatsManager;
 import android.bluetooth.BluetoothAdapter;
 import android.content.Context;
 import android.content.Intent;
@@ -17,10 +19,12 @@ import android.graphics.Outline;
 import android.graphics.drawable.BitmapDrawable;
 import android.graphics.drawable.Drawable;
 import android.graphics.drawable.GradientDrawable;
+import android.net.Uri;
 import android.net.wifi.WifiManager;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.PowerManager;
 import android.provider.Settings;
 import android.text.TextUtils;
 import android.util.DisplayMetrics;
@@ -39,12 +43,20 @@ import android.widget.TextClock;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.BufferedReader;
 import java.io.File;
+import java.io.InputStreamReader;
+import java.lang.reflect.Method;
+import java.net.HttpURLConnection;
+import java.net.URL;
+import java.net.URLEncoder;
 import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
@@ -168,6 +180,31 @@ public class MainActivity extends Activity {
     private TextView hwEspaco;
     private TextView hwNet;
 
+    // v1.1.0: fileira Continuar assistindo (recentes), clima, timer,
+    // busca, menus e modo noturno.
+    private View recentsSection;
+    private HorizontalScrollView recentsScroll;
+    private LinearLayout recentsRow;
+    private final List<View> recentsViews = new ArrayList<>();
+    private TextView weatherView;
+    private TextView timerChipView;
+    private View nightView;
+    private TextView tempBanner;
+    private long lastTempWarn = 0;
+    private long timerDeadline = 0;
+    private boolean timerWarned = false;
+    private long showcaseIntervalMs = SHOWCASE_INTERVAL_MS;
+    private FrameLayout menuOverlay;
+    private LinearLayout menuBox;
+    private TextView menuTitleView;
+    private View menuReturnFocus;
+    private FrameLayout searchOverlay;
+    private TextView searchQueryView;
+    private LinearLayout searchResultsBox;
+    private final StringBuilder searchQuery = new StringBuilder();
+    private final List<View> searchKeys = new ArrayList<>();
+    private View searchFirstKey;
+
     private HorizontalScrollView favScroll;
     private HorizontalScrollView appsScroll;
     private LinearLayout favRow;
@@ -231,8 +268,17 @@ public class MainActivity extends Activity {
         cardW = (screenW - 2 * sideMargin - 5 * gap) / 6;
         cardH = cardW * 9 / 16;
 
+        showcaseIntervalMs = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getLong("showcase_interval", SHOWCASE_INTERVAL_MS);
+        timerDeadline = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getLong("timer_deadline", 0);
+        if (timerDeadline <= System.currentTimeMillis()) timerDeadline = 0;
         buildUi();
+        applyNightMode();
         loadWallpaper();
+        fetchWeather();
+        handler.postDelayed(weatherRunnable, 30 * 60_000);
+        handler.post(timerRunnable);
         buildRows();
         requestStoragePermission();
         handler.post(tickRunnable);
@@ -273,8 +319,44 @@ public class MainActivity extends Activity {
         handler.removeCallbacksAndMessages(null);
     }
 
+    /** Teclado fisico / Lil Controller digitando na busca. */
+    @Override
+    public boolean dispatchKeyEvent(KeyEvent event) {
+        if (searchOverlay != null && searchOverlay.getVisibility() == View.VISIBLE
+                && event.getAction() == KeyEvent.ACTION_DOWN) {
+            int code = event.getKeyCode();
+            if (code == KeyEvent.KEYCODE_DEL) {
+                if (searchQuery.length() > 0) {
+                    searchQuery.deleteCharAt(searchQuery.length() - 1);
+                    updateSearch();
+                }
+                return true;
+            }
+            if (code == KeyEvent.KEYCODE_SPACE) {
+                searchQuery.append(' ');
+                updateSearch();
+                return true;
+            }
+            int ch = event.getUnicodeChar();
+            if (ch >= 32 && ch < 127) {
+                searchQuery.append((char) ch);
+                updateSearch();
+                return true;
+            }
+        }
+        return super.dispatchKeyEvent(event);
+    }
+
     @Override
     public void onBackPressed() {
+        if (searchOverlay != null && searchOverlay.getVisibility() == View.VISIBLE) {
+            hideSearch();
+            return;
+        }
+        if (menuOverlay != null && menuOverlay.getVisibility() == View.VISIBLE) {
+            hideMenu();
+            return;
+        }
         if (tutorialOverlay != null && tutorialOverlay.getVisibility() == View.VISIBLE) {
             hideControllerTutorial();
             return;
@@ -368,9 +450,39 @@ public class MainActivity extends Activity {
         spacer.setFocusable(false);
         content.addView(spacer);
         content.addView(buildHardwareStrip());
-        content.addView(buildRowSection(getString(R.string.row_favorites), true));
-        content.addView(buildRowSection(getString(R.string.row_apps), false));
+        recentsSection = buildRowSection(getString(R.string.row_recents), 3);
+        content.addView(recentsSection);
+        content.addView(buildRowSection(getString(R.string.row_favorites), 0));
+        content.addView(buildRowSection(getString(R.string.row_apps), 1));
         content.addView(buildDock());
+
+        // Modo noturno: camada escura sobre tudo (overlays entram depois
+        // e ficam por cima via bringToFront ao abrir).
+        nightView = new View(this);
+        nightView.setBackgroundColor(0x59000000);
+        nightView.setFocusable(false);
+        nightView.setVisibility(View.GONE);
+        nightView.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+        root.addView(nightView);
+
+        // Aviso de temperatura alta (discreto, topo central).
+        tempBanner = new TextView(this);
+        tempBanner.setTextSize(16);
+        tempBanner.setTextColor(Color.WHITE);
+        tempBanner.setTypeface(null, android.graphics.Typeface.BOLD);
+        tempBanner.setGravity(Gravity.CENTER);
+        tempBanner.setFocusable(false);
+        tempBanner.setVisibility(View.GONE);
+        tempBanner.setBackground(Glass.liquidGlass(this, 16, Glass.VIOLETA));
+        tempBanner.setPadding(Glass.dp(this, 20), Glass.dp(this, 8),
+                Glass.dp(this, 20), Glass.dp(this, 8));
+        FrameLayout.LayoutParams bannerLp = new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        bannerLp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        bannerLp.topMargin = Glass.dp(this, 64);
+        tempBanner.setLayoutParams(bannerLp);
+        root.addView(tempBanner);
 
         setContentView(root);
     }
@@ -429,6 +541,23 @@ public class MainActivity extends Activity {
         chip.setPadding(Glass.dp(this, 16), Glass.dp(this, 4),
                 Glass.dp(this, 16), Glass.dp(this, 4));
         bar.addView(chip);
+
+        weatherView = new TextView(this);
+        weatherView.setTextSize(16);
+        weatherView.setTextColor(0xCCFFFFFF);
+        weatherView.setFocusable(false);
+        weatherView.setVisibility(View.GONE);
+        weatherView.setPadding(0, 0, Glass.dp(this, 16), 0);
+        chip.addView(weatherView);
+
+        timerChipView = new TextView(this);
+        timerChipView.setTextSize(16);
+        timerChipView.setTextColor(0xFFFBBF24);
+        timerChipView.setTypeface(null, android.graphics.Typeface.BOLD);
+        timerChipView.setFocusable(false);
+        timerChipView.setVisibility(View.GONE);
+        timerChipView.setPadding(0, 0, Glass.dp(this, 16), 0);
+        chip.addView(timerChipView);
 
         dateView = new TextView(this);
         dateView.setTextSize(16);
@@ -501,7 +630,7 @@ public class MainActivity extends Activity {
     }
 
     /** Uma fileira: titulo + HorizontalScrollView com os cards. */
-    private View buildRowSection(String title, boolean isFavRow) {
+    private View buildRowSection(String title, int kind) {
         LinearLayout section = new LinearLayout(this);
         section.setOrientation(LinearLayout.VERTICAL);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
@@ -527,8 +656,9 @@ public class MainActivity extends Activity {
         HorizontalScrollView scroll = new HorizontalScrollView(this);
         scroll.setHorizontalScrollBarEnabled(false);
         scroll.setFocusable(false);
+        int rowH = kind == 3 ? Glass.dp(this, 56) : cardH;
         scroll.setLayoutParams(new LinearLayout.LayoutParams(
-                ViewGroup.LayoutParams.MATCH_PARENT, cardH + Glass.dp(this, 28)));
+                ViewGroup.LayoutParams.MATCH_PARENT, rowH + Glass.dp(this, 28)));
         // v1.0.7: nada corta o anel de foco do card: o scroll e a
         // fileira nao clipam, e a fileira tem 20dp de folga nas laterais
         // para o anel e a sombra do card da borda nao sairem da tela.
@@ -553,9 +683,12 @@ public class MainActivity extends Activity {
         scroll.addView(row);
         section.addView(scroll);
 
-        if (isFavRow) {
+        if (kind == 0) {
             favScroll = scroll;
             favRow = row;
+        } else if (kind == 3) {
+            recentsScroll = scroll;
+            recentsRow = row;
         } else {
             appsScroll = scroll;
             appsRow = row;
@@ -588,6 +721,13 @@ public class MainActivity extends Activity {
                 Glass.dp(this, 12), Glass.dp(this, 4));
         wrapper.addView(dock);
 
+        dockItems.add(addDockItem(dock, R.drawable.ic_search, R.string.dock_search,
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        showSearch();
+                    }
+                }));
         dockItems.add(addDockItem(dock, R.drawable.ic_wifi, R.string.dock_wifi,
                 new Runnable() {
                     @Override
@@ -614,6 +754,13 @@ public class MainActivity extends Activity {
                     @Override
                     public void run() {
                         focusFirstApp();
+                    }
+                }));
+        dockItems.add(addDockItem(dock, R.drawable.ic_timer, R.string.dock_timer,
+                new Runnable() {
+                    @Override
+                    public void run() {
+                        showTimerMenu();
                     }
                 }));
         dockItems.add(addDockItem(dock, R.drawable.ic_controller, R.string.dock_controller,
@@ -983,8 +1130,18 @@ public class MainActivity extends Activity {
         allApps = queryLeanbackApps();
         favRow.removeAllViews();
         appsRow.removeAllViews();
+        recentsRow.removeAllViews();
         favViews.clear();
         appsViews.clear();
+        recentsViews.clear();
+
+        List<AppEntry> recents = recentApps();
+        recentsSection.setVisibility(recents.isEmpty() ? View.GONE : View.VISIBLE);
+        for (AppEntry e : recents) {
+            View card = makeRecentCard(e);
+            recentsRow.addView(card);
+            recentsViews.add(card);
+        }
 
         Set<String> favPkgs = getFavorites();
         List<AppEntry> favs = new ArrayList<>();
@@ -992,7 +1149,7 @@ public class MainActivity extends Activity {
             if (favPkgs.contains(e.pkg)) favs.add(e);
         }
         for (AppEntry e : favs) {
-            View card = makeCard(e, true);
+            View card = makeCard(e, 0);
             favRow.addView(card);
             favViews.add(card);
         }
@@ -1002,7 +1159,7 @@ public class MainActivity extends Activity {
         favViews.add(addTile);
 
         for (AppEntry e : allApps) {
-            View card = makeCard(e, false);
+            View card = makeCard(e, 1);
             appsRow.addView(card);
             appsViews.add(card);
         }
@@ -1044,7 +1201,7 @@ public class MainActivity extends Activity {
         hint.setLayoutParams(hlp);
         tile.addView(hint);
 
-        tile.setOnFocusChangeListener(focusListener(null, favScroll, true));
+        tile.setOnFocusChangeListener(focusListener(null, favScroll, 0));
         tile.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1060,7 +1217,7 @@ public class MainActivity extends Activity {
      * leanback nao e usado: e de baixa resolucao e ficava pixelado e
      * esticado. O icone do app (launcher icon) ja e de alta resolucao.
      */
-    private View makeCard(final AppEntry entry, final boolean isFavRow) {
+    private View makeCard(final AppEntry entry, final int rowCode) {
         final FrameLayout card = new FrameLayout(this);
         LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(cardW, cardH);
         lp.rightMargin = gap;
@@ -1114,7 +1271,7 @@ public class MainActivity extends Activity {
         card.addView(label);
 
         card.setTag(entry);
-        card.setOnFocusChangeListener(focusListener(entry, isFavRow ? favScroll : appsScroll, isFavRow));
+        card.setOnFocusChangeListener(focusListener(entry, rowCode == 0 ? favScroll : appsScroll, rowCode));
         card.setOnClickListener(new View.OnClickListener() {
             @Override
             public void onClick(View v) {
@@ -1124,17 +1281,7 @@ public class MainActivity extends Activity {
         card.setOnLongClickListener(new View.OnLongClickListener() {
             @Override
             public boolean onLongClick(View v) {
-                if (isFavRow) {
-                    removeFavorite(entry.pkg);
-                    Toast.makeText(MainActivity.this,
-                            R.string.remove_favorite, Toast.LENGTH_SHORT).show();
-                    rebuildAndFocus(0, 0);
-                } else {
-                    addFavorite(entry.pkg);
-                    Toast.makeText(MainActivity.this,
-                            R.string.add_favorite, Toast.LENGTH_SHORT).show();
-                    rebuildAndFocus(1, indexOfApp(entry.pkg));
-                }
+                showAppMenu(entry, v);
                 return true;
             }
         });
@@ -1169,7 +1316,7 @@ public class MainActivity extends Activity {
      */
     private View.OnFocusChangeListener focusListener(final AppEntry entry,
                                                      final HorizontalScrollView scroll,
-                                                     final boolean isFavRow) {
+                                                     final int rowCode) {
         return new View.OnFocusChangeListener() {
             @Override
             public void onFocusChange(final View v, boolean hasFocus) {
@@ -1181,8 +1328,9 @@ public class MainActivity extends Activity {
                 if (hasFocus) {
                     // Guarda onde o foco esta, p/ o onResume restaurar depois do buildRows.
                     if (focusRestored && !rebuilding) {
-                        List<View> views = isFavRow ? favViews : appsViews;
-                        lastFocusRow = isFavRow ? 0 : 1;
+                        List<View> views = rowCode == 3 ? recentsViews
+                                : rowCode == 0 ? favViews : appsViews;
+                        lastFocusRow = rowCode;
                         lastFocusIndex = Math.max(0, views.indexOf(v));
                         lastFocusPkg = entry != null ? entry.pkg : null;
                     }
@@ -1224,49 +1372,33 @@ public class MainActivity extends Activity {
      * Cima a partir da fileira 1 nao vai a lugar nenhum (nada acima dela e focavel).
      */
     private void wireFocus() {
-        for (int i = 0; i < favViews.size(); i++) {
-            View v = favViews.get(i);
-            v.setNextFocusUpId(v.getId());
-            if (!appsViews.isEmpty()) {
-                v.setNextFocusDownId(appsViews.get(Math.min(i, appsViews.size() - 1)).getId());
-            } else if (!dockItems.isEmpty()) {
-                v.setNextFocusDownId(dockItems.get(Math.min(i, dockItems.size() - 1)).getId());
+        // Cadeia vertical: Recentes (se houver) -> Favoritos -> Apps -> dock.
+        List<List<View>> chain = new ArrayList<>();
+        if (!recentsViews.isEmpty()) chain.add(recentsViews);
+        if (!favViews.isEmpty()) chain.add(favViews);
+        if (!appsViews.isEmpty()) chain.add(appsViews);
+        if (!dockItems.isEmpty()) chain.add(dockItems);
+        for (int r = 0; r < chain.size(); r++) {
+            List<View> row = chain.get(r);
+            for (int i = 0; i < row.size(); i++) {
+                View v = row.get(i);
+                if (r == 0) {
+                    v.setNextFocusUpId(v.getId());
+                } else {
+                    List<View> above = chain.get(r - 1);
+                    v.setNextFocusUpId(above.get(Math.min(i, above.size() - 1)).getId());
+                }
+                if (r == chain.size() - 1) {
+                    v.setNextFocusDownId(v.getId());
+                } else {
+                    List<View> below = chain.get(r + 1);
+                    v.setNextFocusDownId(below.get(Math.min(i, below.size() - 1)).getId());
+                }
             }
-        }
-        for (int i = 0; i < appsViews.size(); i++) {
-            View v = appsViews.get(i);
-            if (!favViews.isEmpty()) {
-                v.setNextFocusUpId(favViews.get(Math.min(i, favViews.size() - 1)).getId());
+            if (!row.isEmpty()) {
+                row.get(0).setNextFocusLeftId(row.get(0).getId());
+                row.get(row.size() - 1).setNextFocusRightId(row.get(row.size() - 1).getId());
             }
-            if (!dockItems.isEmpty()) {
-                v.setNextFocusDownId(dockItems.get(Math.min(i, dockItems.size() - 1)).getId());
-            }
-        }
-        for (int col = 0; col < dockItems.size(); col++) {
-            View d = dockItems.get(col);
-            if (!appsViews.isEmpty()) {
-                d.setNextFocusUpId(appsViews.get(Math.min(col, appsViews.size() - 1)).getId());
-            } else if (!favViews.isEmpty()) {
-                d.setNextFocusUpId(favViews.get(Math.min(col, favViews.size() - 1)).getId());
-            }
-            d.setNextFocusDownId(d.getId());
-        }
-        // Trava as bordas: esquerda/direita no fim da fileira nao pula de
-        // fileira (o FocusFinder jogava o foco p/ outra fileira nesses casos).
-        if (!favViews.isEmpty()) {
-            favViews.get(0).setNextFocusLeftId(favViews.get(0).getId());
-            favViews.get(favViews.size() - 1).setNextFocusRightId(
-                    favViews.get(favViews.size() - 1).getId());
-        }
-        if (!appsViews.isEmpty()) {
-            appsViews.get(0).setNextFocusLeftId(appsViews.get(0).getId());
-            appsViews.get(appsViews.size() - 1).setNextFocusRightId(
-                    appsViews.get(appsViews.size() - 1).getId());
-        }
-        if (!dockItems.isEmpty()) {
-            dockItems.get(0).setNextFocusLeftId(dockItems.get(0).getId());
-            dockItems.get(dockItems.size() - 1).setNextFocusRightId(
-                    dockItems.get(dockItems.size() - 1).getId());
         }
     }
 
@@ -1317,8 +1449,12 @@ public class MainActivity extends Activity {
             if (dockItems.isEmpty()) return null;
             return dockItems.get(Math.min(lastFocusIndex, dockItems.size() - 1));
         }
-        List<View> views = lastFocusRow == 0 ? favViews : appsViews;
-        if (views.isEmpty()) return null;
+        List<View> views = lastFocusRow == 3 ? recentsViews
+                : lastFocusRow == 0 ? favViews : appsViews;
+        if (views.isEmpty()) {
+            views = favViews;
+            if (views.isEmpty()) return null;
+        }
         if (lastFocusPkg != null) {
             for (View v : views) {
                 AppEntry e = (AppEntry) v.getTag();
@@ -1333,7 +1469,7 @@ public class MainActivity extends Activity {
         handler.post(new Runnable() {
             @Override
             public void run() {
-                List<View> views = row == 0 ? favViews : appsViews;
+                List<View> views = row == 3 ? recentsViews : row == 0 ? favViews : appsViews;
                 if (views.isEmpty()) {
                     rebuilding = false;
                     return;
@@ -1420,6 +1556,13 @@ public class MainActivity extends Activity {
     }
 
     private void launchApp(String pkg) {
+        // Historico proprio p/ a fileira Continuar assistindo (funciona
+        // mesmo sem a permissao de estatisticas de uso).
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            prefs.edit().putLong("hist_" + pkg, System.currentTimeMillis()).apply();
+        } catch (Exception ignored) {
+        }
         try {
             Intent i = launchIntent(pkg);
             if (i == null) throw new IllegalStateException("sem intent de abertura");
@@ -1530,7 +1673,7 @@ public class MainActivity extends Activity {
     }
 
     private void startShowcase() {
-        if (showcaseRunning || showcaseFiles.isEmpty()) return;
+        if (showcaseRunning || showcaseFiles.isEmpty() || showcaseIntervalMs <= 0) return;
         showcaseRunning = true;
         handler.removeCallbacks(showcaseRunnable);
         handler.post(showcaseRunnable);
@@ -1546,7 +1689,7 @@ public class MainActivity extends Activity {
         public void run() {
             if (!showcaseRunning) return;
             advanceShowcase();
-            handler.postDelayed(showcaseRunnable, SHOWCASE_INTERVAL_MS);
+            if (showcaseIntervalMs > 0) handler.postDelayed(showcaseRunnable, showcaseIntervalMs);
         }
     };
 
@@ -1646,6 +1789,936 @@ public class MainActivity extends Activity {
         return null;
     }
 
+    // ------------------------------------------------- v1.1.0: recentes
+
+    /**
+     * Continuar assistindo: apps usados por ultimo (UsageStatsManager,
+     * se a permissao estiver concedida) combinados com o historico
+     * proprio de aberturas pela Lil TV. So apps da tela inicial.
+     */
+    private List<AppEntry> recentApps() {
+        Map<String, Long> lastUsed = new HashMap<>();
+        try {
+            UsageStatsManager usm = (UsageStatsManager)
+                    getSystemService(Context.USAGE_STATS_SERVICE);
+            long now = System.currentTimeMillis();
+            List<UsageStats> stats = usm.queryUsageStats(
+                    UsageStatsManager.INTERVAL_DAILY, now - 7L * 24 * 3600_000, now);
+            if (stats != null) {
+                for (UsageStats st : stats) {
+                    if (st.getLastTimeUsed() > 0) {
+                        Long prev = lastUsed.get(st.getPackageName());
+                        if (prev == null || st.getLastTimeUsed() > prev) {
+                            lastUsed.put(st.getPackageName(), st.getLastTimeUsed());
+                        }
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // Sem permissao: fica so o historico proprio.
+        }
+        try {
+            SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
+            for (Map.Entry<String, ?> e : prefs.getAll().entrySet()) {
+                if (e.getKey().startsWith("hist_") && e.getValue() instanceof Long) {
+                    String pkg = e.getKey().substring(5);
+                    long t = (Long) e.getValue();
+                    Long prev = lastUsed.get(pkg);
+                    if (prev == null || t > prev) lastUsed.put(pkg, t);
+                }
+            }
+        } catch (Exception ignored) {
+        }
+        List<AppEntry> out = new ArrayList<>();
+        for (AppEntry e : allApps) {
+            if (lastUsed.containsKey(e.pkg)) out.add(e);
+        }
+        Collections.sort(out, new java.util.Comparator<AppEntry>() {
+            @Override
+            public int compare(AppEntry a, AppEntry b) {
+                long ta = lastUsed.containsKey(a.pkg) ? lastUsed.get(a.pkg) : 0;
+                long tb = lastUsed.containsKey(b.pkg) ? lastUsed.get(b.pkg) : 0;
+                return Long.compare(tb, ta);
+            }
+        });
+        if (out.size() > 10) out = new ArrayList<>(out.subList(0, 10));
+        // Guarda o horario no tag via mapa temporario p/ o subtitulo.
+        recentTimes = lastUsed;
+        return out;
+    }
+
+    private Map<String, Long> recentTimes = new HashMap<>();
+
+    private String agoText(long t) {
+        long diff = System.currentTimeMillis() - t;
+        if (diff < 3600_000) return "há " + Math.max(1, diff / 60_000) + " min";
+        if (diff < 24 * 3600_000) return "há " + (diff / 3600_000) + " h";
+        return "há " + (diff / (24 * 3600_000)) + " d";
+    }
+
+    /** Card compacto da fileira Continuar assistindo. */
+    private View makeRecentCard(final AppEntry entry) {
+        LinearLayout card = new LinearLayout(this);
+        card.setOrientation(LinearLayout.HORIZONTAL);
+        card.setGravity(Gravity.CENTER_VERTICAL);
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                cardW, Glass.dp(this, 56));
+        lp.rightMargin = gap;
+        card.setLayoutParams(lp);
+        card.setId(View.generateViewId());
+        card.setFocusable(true);
+        card.setFocusableInTouchMode(true);
+        card.setBackground(cardGlass(entry, false));
+        card.setPadding(Glass.dp(this, 12), Glass.dp(this, 6),
+                Glass.dp(this, 12), Glass.dp(this, 6));
+        card.setClipChildren(false);
+
+        ImageView icon = new ImageView(this);
+        icon.setImageDrawable(entry.icon);
+        icon.setScaleType(ImageView.ScaleType.CENTER_INSIDE);
+        icon.setFocusable(false);
+        LinearLayout.LayoutParams iconLp = new LinearLayout.LayoutParams(
+                Glass.dp(this, 36), Glass.dp(this, 36));
+        iconLp.rightMargin = Glass.dp(this, 10);
+        icon.setLayoutParams(iconLp);
+        card.addView(icon);
+
+        LinearLayout texts = new LinearLayout(this);
+        texts.setOrientation(LinearLayout.VERTICAL);
+        texts.setFocusable(false);
+        TextView label = new TextView(this);
+        label.setText(entry.label);
+        label.setTextSize(15);
+        label.setTextColor(Color.WHITE);
+        label.setTypeface(null, android.graphics.Typeface.BOLD);
+        label.setSingleLine(true);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        label.setFocusable(false);
+        texts.addView(label);
+        TextView sub = new TextView(this);
+        Long t = recentTimes.get(entry.pkg);
+        sub.setText(t != null ? "Continuar · " + agoText(t) : "Continuar");
+        sub.setTextSize(12);
+        sub.setTextColor(0xB3FFFFFF);
+        sub.setSingleLine(true);
+        sub.setFocusable(false);
+        texts.addView(sub);
+        card.addView(texts);
+
+        card.setTag(entry);
+        card.setOnFocusChangeListener(focusListener(entry, recentsScroll, 3));
+        card.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                launchApp(entry.pkg);
+            }
+        });
+        card.setOnLongClickListener(new View.OnLongClickListener() {
+            @Override
+            public boolean onLongClick(View v) {
+                showAppMenu(entry, v);
+                return true;
+            }
+        });
+        return card;
+    }
+
+    // ------------------------------------------------- v1.1.0: menu generico
+
+    /** Menu de vidro central focavel (contextual, timer etc.). */
+    private void showMenu(String title, String[] labels, Runnable[] actions,
+                          View returnFocus) {
+        if (menuOverlay == null) {
+            menuOverlay = new FrameLayout(this);
+            menuOverlay.setLayoutParams(new FrameLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.MATCH_PARENT));
+            menuOverlay.setBackgroundColor(0xB3050710);
+            menuOverlay.setVisibility(View.GONE);
+            LinearLayout panel = new LinearLayout(this);
+            panel.setOrientation(LinearLayout.VERTICAL);
+            panel.setBackground(Glass.liquidGlass(this, 28, Glass.FRIO));
+            FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
+                    Math.round(screenW * 0.34f),
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            panelLp.gravity = Gravity.CENTER;
+            panel.setLayoutParams(panelLp);
+            panel.setPadding(Glass.dp(this, 28), Glass.dp(this, 20),
+                    Glass.dp(this, 28), Glass.dp(this, 20));
+            menuTitleView = new TextView(this);
+            menuTitleView.setTextSize(24);
+            menuTitleView.setTextColor(Color.WHITE);
+            menuTitleView.setTypeface(null, android.graphics.Typeface.BOLD);
+            menuTitleView.setFocusable(false);
+            menuTitleView.setPadding(0, 0, 0, Glass.dp(this, 14));
+            panel.addView(menuTitleView);
+            menuBox = new LinearLayout(this);
+            menuBox.setOrientation(LinearLayout.VERTICAL);
+            panel.addView(menuBox);
+            menuOverlay.addView(panel);
+            root.addView(menuOverlay);
+        }
+        menuReturnFocus = returnFocus;
+        menuTitleView.setText(title);
+        menuBox.removeAllViews();
+        final List<View> items = new ArrayList<>();
+        for (int i = 0; i < labels.length; i++) {
+            final Runnable action = actions[i];
+            TextView item = new TextView(this);
+            item.setText(labels[i]);
+            item.setTextSize(18);
+            item.setTextColor(Color.WHITE);
+            item.setFocusable(true);
+            item.setFocusableInTouchMode(true);
+            item.setId(View.generateViewId());
+            item.setPadding(Glass.dp(this, 18), Glass.dp(this, 11),
+                    Glass.dp(this, 18), Glass.dp(this, 11));
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            lp.bottomMargin = Glass.dp(this, 8);
+            item.setLayoutParams(lp);
+            item.setBackground(Glass.liquidGlass(this, 14, Glass.FRIO));
+            item.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+                @Override
+                public void onFocusChange(View v, boolean hasFocus) {
+                    v.setBackground(hasFocus
+                            ? Glass.liquidGlassFocused(MainActivity.this, 14, Glass.FRIO)
+                            : Glass.liquidGlass(MainActivity.this, 14, Glass.FRIO));
+                    v.setElevation(hasFocus ? Glass.dp(MainActivity.this, 6) : 0);
+                }
+            });
+            item.setOnClickListener(new View.OnClickListener() {
+                @Override
+                public void onClick(View v) {
+                    hideMenu();
+                    if (action != null) action.run();
+                }
+            });
+            menuBox.addView(item);
+            items.add(item);
+        }
+        for (int i = 0; i < items.size(); i++) {
+            View v = items.get(i);
+            v.setNextFocusUpId(i == 0 ? v.getId() : items.get(i - 1).getId());
+            v.setNextFocusDownId(i == items.size() - 1 ? v.getId()
+                    : items.get(i + 1).getId());
+            v.setNextFocusLeftId(v.getId());
+            v.setNextFocusRightId(v.getId());
+        }
+        menuOverlay.setVisibility(View.VISIBLE);
+        menuOverlay.bringToFront();
+        if (!items.isEmpty()) {
+            final View first = items.get(0);
+            first.post(new Runnable() {
+                @Override
+                public void run() {
+                    first.requestFocus();
+                }
+            });
+        }
+    }
+
+    private void hideMenu() {
+        if (menuOverlay != null) menuOverlay.setVisibility(View.GONE);
+        if (menuReturnFocus != null) menuReturnFocus.requestFocus();
+    }
+
+    /** Menu segurando OK num app. */
+    private void showAppMenu(final AppEntry entry, View from) {
+        final boolean isFav = getFavorites().contains(entry.pkg);
+        String[] labels = {
+                "Abrir",
+                isFav ? "Remover dos favoritos" : "Adicionar aos favoritos",
+                "Limpar cache",
+                "Informações do app",
+                "Desinstalar",
+                "Fechar",
+        };
+        Runnable[] actions = {
+                new Runnable() {
+                    @Override public void run() { launchApp(entry.pkg); }
+                },
+                new Runnable() {
+                    @Override public void run() {
+                        if (isFav) {
+                            removeFavorite(entry.pkg);
+                            Toast.makeText(MainActivity.this,
+                                    R.string.remove_favorite, Toast.LENGTH_SHORT).show();
+                        } else {
+                            addFavorite(entry.pkg);
+                            Toast.makeText(MainActivity.this,
+                                    R.string.add_favorite, Toast.LENGTH_SHORT).show();
+                        }
+                        rebuildAndFocus(lastFocusRow, lastFocusIndex);
+                    }
+                },
+                new Runnable() {
+                    @Override public void run() { clearAppCache(entry); }
+                },
+                new Runnable() {
+                    @Override public void run() {
+                        try {
+                            Intent i = new Intent(
+                                    Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                                    Uri.parse("package:" + entry.pkg));
+                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(i);
+                        } catch (Exception e) {
+                            Toast.makeText(MainActivity.this,
+                                    R.string.cannot_open, Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                },
+                new Runnable() {
+                    @Override public void run() {
+                        try {
+                            Intent i = new Intent(Intent.ACTION_DELETE,
+                                    Uri.parse("package:" + entry.pkg));
+                            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                            startActivity(i);
+                        } catch (Exception e) {
+                            Toast.makeText(MainActivity.this,
+                                    R.string.cannot_open, Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                },
+                null,
+        };
+        showMenu(entry.label, labels, actions, from);
+    }
+
+    /** Limpar cache via API oculta (assinatura de plataforma). */
+    private void clearAppCache(AppEntry entry) {
+        boolean ok = false;
+        try {
+            Method m = PackageManager.class.getMethod(
+                    "deleteApplicationCacheFiles", String.class,
+                    Class.forName("android.content.pm.IPackageDataObserver"));
+            m.invoke(getPackageManager(), entry.pkg, null);
+            ok = true;
+        } catch (Exception ignored) {
+            ok = false;
+        }
+        Toast.makeText(this, ok ? "Cache de " + entry.label + " limpo"
+                : "Não foi possível limpar o cache de " + entry.label,
+                Toast.LENGTH_SHORT).show();
+    }
+
+    // ------------------------------------------------- v1.1.0: timer/tela
+
+    private void showTimerMenu() {
+        final boolean night = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getBoolean("night_mode", false);
+        String timerLabel = timerDeadline > System.currentTimeMillis()
+                ? "Timer ativo: faltam " + remainingText() + " (tocar p/ cancelar)"
+                : "Timer para desligar";
+        String[] labels = {
+                timerLabel,
+                "Desligar em 30 min",
+                "Desligar em 60 min",
+                "Desligar em 90 min",
+                night ? "Modo noturno: desligar" : "Modo noturno: ligar",
+                "Showcase: " + showcaseLabel(),
+                "Fechar",
+        };
+        Runnable[] actions = {
+                new Runnable() {
+                    @Override public void run() {
+                        if (timerDeadline > System.currentTimeMillis()) {
+                            setTimer(0);
+                            Toast.makeText(MainActivity.this,
+                                    "Timer cancelado", Toast.LENGTH_SHORT).show();
+                        }
+                    }
+                },
+                new Runnable() {
+                    @Override public void run() { setTimer(30); }
+                },
+                new Runnable() {
+                    @Override public void run() { setTimer(60); }
+                },
+                new Runnable() {
+                    @Override public void run() { setTimer(90); }
+                },
+                new Runnable() {
+                    @Override public void run() {
+                        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                                .putBoolean("night_mode", !night).apply();
+                        applyNightMode();
+                    }
+                },
+                new Runnable() {
+                    @Override public void run() { cycleShowcase(); }
+                },
+                null,
+        };
+        View from = dockItems.isEmpty() ? null
+                : dockItems.get(Math.min(5, dockItems.size() - 1));
+        showMenu("Timer e tela", labels, actions, from);
+    }
+
+    private String showcaseLabel() {
+        if (showcaseIntervalMs <= 0) return "parado (tocar p/ mudar)";
+        return "troca a cada " + (showcaseIntervalMs / 1000) + " s (tocar p/ mudar)";
+    }
+
+    private void cycleShowcase() {
+        long[] options = {18_000, 10_000, 30_000, 0};
+        long next = options[0];
+        for (int i = 0; i < options.length; i++) {
+            if (options[i] == showcaseIntervalMs) {
+                next = options[(i + 1) % options.length];
+                break;
+            }
+        }
+        showcaseIntervalMs = next;
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putLong("showcase_interval", next).apply();
+        stopShowcase();
+        if (next > 0) startShowcase();
+        Toast.makeText(this, "Showcase: " + showcaseLabel(),
+                Toast.LENGTH_SHORT).show();
+    }
+
+    private void applyNightMode() {
+        boolean night = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getBoolean("night_mode", false);
+        if (nightView != null) {
+            nightView.setVisibility(night ? View.VISIBLE : View.GONE);
+            if (night) nightView.bringToFront();
+        }
+    }
+
+    private void setTimer(int minutes) {
+        timerWarned = false;
+        timerDeadline = minutes <= 0 ? 0
+                : System.currentTimeMillis() + minutes * 60_000L;
+        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                .putLong("timer_deadline", timerDeadline).apply();
+        if (minutes > 0) {
+            Toast.makeText(this, "O projetor vai desligar em " + minutes + " min",
+                    Toast.LENGTH_SHORT).show();
+        }
+        updateTimerChip();
+    }
+
+    private String remainingText() {
+        long left = Math.max(0, timerDeadline - System.currentTimeMillis());
+        long min = left / 60_000;
+        long sec = (left % 60_000) / 1000;
+        return min + ":" + (sec < 10 ? "0" : "") + sec;
+    }
+
+    private void updateTimerChip() {
+        if (timerChipView == null) return;
+        if (timerDeadline > System.currentTimeMillis()) {
+            timerChipView.setText("Timer " + remainingText());
+            timerChipView.setVisibility(View.VISIBLE);
+        } else {
+            timerChipView.setVisibility(View.GONE);
+        }
+    }
+
+    /** Roda sempre (mesmo com outro app na frente, se o processo viver). */
+    private final Runnable timerRunnable = new Runnable() {
+        @Override
+        public void run() {
+            try {
+                if (timerDeadline > 0) {
+                    long left = timerDeadline - System.currentTimeMillis();
+                    updateTimerChip();
+                    if (left <= 60_000 && left > 0 && !timerWarned) {
+                        timerWarned = true;
+                        Toast.makeText(MainActivity.this,
+                                "O projetor vai desligar em 1 min — abra o Timer "
+                                        + "na Lil TV para cancelar",
+                                Toast.LENGTH_LONG).show();
+                    }
+                    if (left <= 0) {
+                        timerDeadline = 0;
+                        getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                                .putLong("timer_deadline", 0).apply();
+                        updateTimerChip();
+                        sleepProjector();
+                    }
+                }
+            } catch (Exception ignored) {
+            }
+            handler.postDelayed(timerRunnable, 1000);
+        }
+    };
+
+    /** Dorme/desliga de verdade se a assinatura de plataforma permitir. */
+    private void sleepProjector() {
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            Method goToSleep = PowerManager.class.getMethod("goToSleep", long.class);
+            goToSleep.invoke(pm, android.os.SystemClock.uptimeMillis());
+            return;
+        } catch (Exception ignored) {
+        }
+        try {
+            PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+            Method shutdown = PowerManager.class.getMethod(
+                    "shutdown", boolean.class, String.class, boolean.class);
+            shutdown.invoke(pm, false, null, false);
+            return;
+        } catch (Exception ignored) {
+        }
+        // Ultimo recurso: tela preta + aviso (documentado no relatorio).
+        if (nightView != null) {
+            nightView.setBackgroundColor(0xFF000000);
+            nightView.setVisibility(View.VISIBLE);
+            nightView.bringToFront();
+        }
+        Toast.makeText(this, "Timer acabou (não consegui desligar o projetor)",
+                Toast.LENGTH_LONG).show();
+    }
+
+    // ------------------------------------------------- v1.1.0: clima
+
+    private final Runnable weatherRunnable = new Runnable() {
+        @Override
+        public void run() {
+            fetchWeather();
+            handler.postDelayed(weatherRunnable, 30 * 60_000);
+        }
+    };
+
+    /** Clima de Sao Luis via Open-Meteo (sem chave), cache em prefs. */
+    private void fetchWeather() {
+        // Cache primeiro: aparece na hora, mesmo sem internet.
+        String cached = getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+                .getString("weather_text", null);
+        if (cached != null && weatherView != null) {
+            weatherView.setText(cached);
+            weatherView.setVisibility(View.VISIBLE);
+        }
+        new Thread(new Runnable() {
+            @Override
+            public void run() {
+                try {
+                    URL url = new URL("https://api.open-meteo.com/v1/forecast"
+                            + "?latitude=-2.53&longitude=-44.30"
+                            + "&current=temperature_2m,weather_code"
+                            + "&timezone=America%2FFortaleza");
+                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                    conn.setConnectTimeout(6000);
+                    conn.setReadTimeout(6000);
+                    BufferedReader r = new BufferedReader(
+                            new InputStreamReader(conn.getInputStream(), "UTF-8"));
+                    StringBuilder sb = new StringBuilder();
+                    String line;
+                    while ((line = r.readLine()) != null) sb.append(line);
+                    r.close();
+                    String json = sb.toString();
+                    java.util.regex.Matcher m = java.util.regex.Pattern
+                            .compile("\"temperature_2m\":\\s*([0-9.]+)").matcher(json);
+                    java.util.regex.Matcher c = java.util.regex.Pattern
+                            .compile("\"weather_code\":\\s*([0-9]+)").matcher(json);
+                    if (!m.find()) return;
+                    int temp = Math.round(Float.parseFloat(m.group(1)));
+                    int code = c.find() ? Integer.parseInt(c.group(1)) : -1;
+                    String cond = code == 0 ? "céu limpo"
+                            : code <= 3 ? "nublado"
+                            : code <= 48 ? "neblina"
+                            : code <= 67 ? "chuva"
+                            : code <= 82 ? "pancadas de chuva"
+                            : code >= 95 ? "tempestade" : "";
+                    final String text = "São Luís " + temp + "°C"
+                            + (cond.isEmpty() ? "" : " · " + cond);
+                    getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+                            .putString("weather_text", text).apply();
+                    handler.post(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (weatherView != null) {
+                                weatherView.setText(text);
+                                weatherView.setVisibility(View.VISIBLE);
+                            }
+                        }
+                    });
+                } catch (Exception ignored) {
+                    // Sem internet: fica o cache ou some, sem quebrar.
+                }
+            }
+        }).start();
+    }
+
+    // ------------------------------------------------- v1.1.0: busca
+
+    private void showSearch() {
+        if (searchOverlay == null) {
+            searchOverlay = buildSearch();
+            root.addView(searchOverlay);
+        }
+        searchOverlay.setVisibility(View.VISIBLE);
+        searchOverlay.bringToFront();
+        updateSearch();
+        if (searchFirstKey != null) {
+            searchFirstKey.post(new Runnable() {
+                @Override
+                public void run() {
+                    searchFirstKey.requestFocus();
+                }
+            });
+        }
+    }
+
+    private void hideSearch() {
+        if (searchOverlay != null) searchOverlay.setVisibility(View.GONE);
+        if (!dockItems.isEmpty()) dockItems.get(0).requestFocus();
+    }
+
+    private FrameLayout buildSearch() {
+        FrameLayout overlay = new FrameLayout(this);
+        overlay.setLayoutParams(new FrameLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.MATCH_PARENT));
+        overlay.setBackgroundColor(0xE6050710);
+        overlay.setVisibility(View.GONE);
+
+        LinearLayout panel = new LinearLayout(this);
+        panel.setOrientation(LinearLayout.VERTICAL);
+        panel.setBackground(Glass.liquidGlass(this, 28, Glass.FRIO));
+        FrameLayout.LayoutParams panelLp = new FrameLayout.LayoutParams(
+                Math.round(screenW * 0.9f), Math.round(screenH * 0.88f));
+        panelLp.gravity = Gravity.CENTER;
+        panel.setLayoutParams(panelLp);
+        panel.setPadding(Glass.dp(this, 36), Glass.dp(this, 22),
+                Glass.dp(this, 36), Glass.dp(this, 22));
+        overlay.addView(panel);
+
+        TextView title = new TextView(this);
+        title.setText("Buscar");
+        title.setTextSize(32);
+        title.setTextColor(Color.WHITE);
+        title.setTypeface(null, android.graphics.Typeface.BOLD);
+        title.setFocusable(false);
+        panel.addView(title);
+
+        searchQueryView = new TextView(this);
+        searchQueryView.setTextSize(26);
+        searchQueryView.setTextColor(0xFF7DD3FC);
+        searchQueryView.setTypeface(null, android.graphics.Typeface.BOLD);
+        searchQueryView.setSingleLine(true);
+        searchQueryView.setEllipsize(TextUtils.TruncateAt.START);
+        searchQueryView.setFocusable(false);
+        searchQueryView.setPadding(Glass.dp(this, 18), Glass.dp(this, 10),
+                Glass.dp(this, 18), Glass.dp(this, 10));
+        searchQueryView.setBackground(Glass.liquidGlass(this, 14, Glass.NEUTRO));
+        LinearLayout.LayoutParams qLp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        qLp.topMargin = Glass.dp(this, 12);
+        qLp.bottomMargin = Glass.dp(this, 16);
+        searchQueryView.setLayoutParams(qLp);
+        panel.addView(searchQueryView);
+
+        LinearLayout body = new LinearLayout(this);
+        body.setOrientation(LinearLayout.HORIZONTAL);
+        body.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        panel.addView(body);
+
+        // Teclado na tela (D-pad) — tambem aceita o teclado do celular.
+        LinearLayout keyboard = new LinearLayout(this);
+        keyboard.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams kbLp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1.15f);
+        kbLp.rightMargin = Glass.dp(this, 32);
+        keyboard.setLayoutParams(kbLp);
+        body.addView(keyboard);
+
+        String[] rows = {"1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"};
+        List<List<View>> grid = new ArrayList<>();
+        for (String rowText : rows) {
+            LinearLayout row = new LinearLayout(this);
+            row.setOrientation(LinearLayout.HORIZONTAL);
+            row.setLayoutParams(new LinearLayout.LayoutParams(
+                    ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+            List<View> rowViews = new ArrayList<>();
+            for (int i = 0; i < rowText.length(); i++) {
+                final char ch = rowText.charAt(i);
+                View key = searchKey(String.valueOf(ch), new Runnable() {
+                    @Override public void run() {
+                        searchQuery.append(ch);
+                        updateSearch();
+                    }
+                });
+                row.addView(key);
+                rowViews.add(key);
+                searchKeys.add(key);
+            }
+            if (rowText.startsWith("Z")) {
+                View del = searchKey("⌫", new Runnable() {
+                    @Override public void run() {
+                        if (searchQuery.length() > 0) {
+                            searchQuery.deleteCharAt(searchQuery.length() - 1);
+                            updateSearch();
+                        }
+                    }
+                });
+                row.addView(del);
+                rowViews.add(del);
+                searchKeys.add(del);
+            }
+            keyboard.addView(row);
+            grid.add(rowViews);
+        }
+        // Linha de acoes do teclado.
+        LinearLayout actionsRow = new LinearLayout(this);
+        actionsRow.setOrientation(LinearLayout.HORIZONTAL);
+        actionsRow.setLayoutParams(new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, 0, 1f));
+        List<View> actionViews = new ArrayList<>();
+        View space = searchKey("Espaço", new Runnable() {
+            @Override public void run() {
+                searchQuery.append(' ');
+                updateSearch();
+            }
+        });
+        View clear = searchKey("Limpar", new Runnable() {
+            @Override public void run() {
+                searchQuery.setLength(0);
+                updateSearch();
+            }
+        });
+        View close = searchKey("Fechar", new Runnable() {
+            @Override public void run() { hideSearch(); }
+        });
+        actionsRow.addView(space);
+        actionsRow.addView(clear);
+        actionsRow.addView(close);
+        actionViews.add(space);
+        actionViews.add(clear);
+        actionViews.add(close);
+        searchKeys.add(space);
+        searchKeys.add(clear);
+        searchKeys.add(close);
+        keyboard.addView(actionsRow);
+        grid.add(actionViews);
+        searchFirstKey = grid.get(0).get(0);
+
+        // Fiacao do teclado: grade explicita, direita da ultima coluna
+        // vai para os resultados (atualizado em updateSearch).
+        for (int r = 0; r < grid.size(); r++) {
+            List<View> row = grid.get(r);
+            for (int i = 0; i < row.size(); i++) {
+                View v = row.get(i);
+                v.setNextFocusLeftId(i == 0 ? v.getId() : row.get(i - 1).getId());
+                if (i < row.size() - 1) v.setNextFocusRightId(row.get(i + 1).getId());
+                if (r == 0) {
+                    v.setNextFocusUpId(v.getId());
+                } else {
+                    List<View> above = grid.get(r - 1);
+                    v.setNextFocusUpId(above.get(Math.min(i, above.size() - 1)).getId());
+                }
+                if (r == grid.size() - 1) {
+                    v.setNextFocusDownId(v.getId());
+                } else {
+                    List<View> below = grid.get(r + 1);
+                    v.setNextFocusDownId(below.get(Math.min(i, below.size() - 1)).getId());
+                }
+            }
+        }
+
+        // Resultados: apps filtrados + buscar o termo fora.
+        ScrollView resultsScroll = new ScrollView(this);
+        resultsScroll.setFocusable(false);
+        resultsScroll.setVerticalScrollBarEnabled(true);
+        resultsScroll.setLayoutParams(new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f));
+        searchResultsBox = new LinearLayout(this);
+        searchResultsBox.setOrientation(LinearLayout.VERTICAL);
+        searchResultsBox.setPadding(0, Glass.dp(this, 4), Glass.dp(this, 14),
+                Glass.dp(this, 4));
+        resultsScroll.addView(searchResultsBox, new ScrollView.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT));
+        body.addView(resultsScroll);
+
+        TextView hint = new TextView(this);
+        hint.setText("Dica: também dá para digitar pelo teclado do Lil Controller. "
+                + "A busca dentro de cada app depende do app; o YouTube abre já buscando.");
+        hint.setTextSize(14);
+        hint.setTextColor(0x99FFFFFF);
+        hint.setFocusable(false);
+        hint.setPadding(0, Glass.dp(this, 12), 0, 0);
+        panel.addView(hint);
+
+        return overlay;
+    }
+
+    private View searchKey(String label, final Runnable action) {
+        TextView key = new TextView(this);
+        key.setText(label);
+        key.setTextSize(label.length() > 1 ? 17 : 22);
+        key.setTextColor(Color.WHITE);
+        key.setTypeface(null, android.graphics.Typeface.BOLD);
+        key.setGravity(Gravity.CENTER);
+        key.setFocusable(true);
+        key.setFocusableInTouchMode(true);
+        key.setId(View.generateViewId());
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                0, ViewGroup.LayoutParams.MATCH_PARENT, 1f);
+        lp.rightMargin = Glass.dp(this, 6);
+        lp.bottomMargin = Glass.dp(this, 6);
+        key.setLayoutParams(lp);
+        key.setBackground(Glass.liquidGlass(this, 12, Glass.FRIO));
+        key.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                v.setBackground(hasFocus
+                        ? Glass.liquidGlassFocused(MainActivity.this, 12, Glass.FRIO)
+                        : Glass.liquidGlass(MainActivity.this, 12, Glass.FRIO));
+                v.setElevation(hasFocus ? Glass.dp(MainActivity.this, 6) : 0);
+            }
+        });
+        key.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                action.run();
+            }
+        });
+        return key;
+    }
+
+    private String normalize(String s) {
+        String n = java.text.Normalizer.normalize(s, java.text.Normalizer.Form.NFD);
+        return n.replaceAll("\\p{M}", "").toLowerCase(Locale.ROOT);
+    }
+
+    private void updateSearch() {
+        String q = searchQuery.toString();
+        searchQueryView.setText(q.isEmpty() ? "Digite para buscar…" : q + "▌");
+        searchResultsBox.removeAllViews();
+        final List<View> results = new ArrayList<>();
+        String nq = normalize(q.trim());
+        int shown = 0;
+        for (final AppEntry e : allApps) {
+            if (!nq.isEmpty() && !normalize(e.label).contains(nq)) continue;
+            if (shown >= 8) break;
+            shown++;
+            TextView item = searchResultItem(e.label, new Runnable() {
+                @Override public void run() {
+                    hideSearch();
+                    launchApp(e.pkg);
+                }
+            });
+            searchResultsBox.addView(item);
+            results.add(item);
+        }
+        if (!q.trim().isEmpty()) {
+            final String term = q.trim();
+            TextView yt = searchResultItem("▶  Buscar no YouTube: " + term,
+                    new Runnable() {
+                        @Override public void run() { searchOnYouTube(term); }
+                    });
+            searchResultsBox.addView(yt);
+            results.add(yt);
+            TextView store = searchResultItem("Buscar na Play Store: " + term,
+                    new Runnable() {
+                        @Override public void run() {
+                            try {
+                                Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(
+                                        "market://search?q=" + URLEncoder.encode(term, "UTF-8")));
+                                i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+                                startActivity(i);
+                            } catch (Exception ex) {
+                                Toast.makeText(MainActivity.this,
+                                        R.string.cannot_open, Toast.LENGTH_SHORT).show();
+                            }
+                        }
+                    });
+            searchResultsBox.addView(store);
+            results.add(store);
+        }
+        // Fiacao dos resultados + ponte teclado -> resultados.
+        for (int i = 0; i < results.size(); i++) {
+            View v = results.get(i);
+            v.setNextFocusUpId(i == 0 ? v.getId() : results.get(i - 1).getId());
+            v.setNextFocusDownId(i == results.size() - 1 ? v.getId()
+                    : results.get(i + 1).getId());
+            v.setNextFocusRightId(v.getId());
+            if (searchFirstKey != null) v.setNextFocusLeftId(searchFirstKey.getId());
+        }
+        if (!results.isEmpty()) {
+            // Ultima coluna de cada linha do teclado aponta p/ resultados.
+            for (View key : searchKeys) {
+                // So redireciona quem ja apontava para si mesmo na direita
+                // (fim de linha) ou para um resultado antigo.
+                int right = key.getNextFocusRightId();
+                if (right == View.NO_ID || right == key.getId()
+                        || searchResultsBox.findViewById(right) == null
+                        && !isSearchKey(right)) {
+                    key.setNextFocusRightId(results.get(0).getId());
+                }
+            }
+        }
+    }
+
+    private boolean isSearchKey(int id) {
+        for (View k : searchKeys) if (k.getId() == id) return true;
+        return false;
+    }
+
+    private TextView searchResultItem(String label, final Runnable action) {
+        TextView item = new TextView(this);
+        item.setText(label);
+        item.setTextSize(19);
+        item.setTextColor(Color.WHITE);
+        item.setSingleLine(true);
+        item.setEllipsize(TextUtils.TruncateAt.END);
+        item.setFocusable(true);
+        item.setFocusableInTouchMode(true);
+        item.setId(View.generateViewId());
+        item.setPadding(Glass.dp(this, 18), Glass.dp(this, 12),
+                Glass.dp(this, 18), Glass.dp(this, 12));
+        LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT);
+        lp.bottomMargin = Glass.dp(this, 8);
+        item.setLayoutParams(lp);
+        item.setBackground(Glass.liquidGlass(this, 14, Glass.FRIO));
+        item.setOnFocusChangeListener(new View.OnFocusChangeListener() {
+            @Override
+            public void onFocusChange(View v, boolean hasFocus) {
+                v.setBackground(hasFocus
+                        ? Glass.liquidGlassFocused(MainActivity.this, 14, Glass.FRIO)
+                        : Glass.liquidGlass(MainActivity.this, 14, Glass.FRIO));
+                v.setElevation(hasFocus ? Glass.dp(MainActivity.this, 6) : 0);
+            }
+        });
+        item.setOnClickListener(new View.OnClickListener() {
+            @Override
+            public void onClick(View v) {
+                action.run();
+            }
+        });
+        return item;
+    }
+
+    private void searchOnYouTube(String term) {
+        try {
+            String url = "https://www.youtube.com/results?search_query="
+                    + URLEncoder.encode(term, "UTF-8");
+            Intent i = new Intent(Intent.ACTION_VIEW, Uri.parse(url));
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            // SmartTube/YouTube TV abrem ja na busca; senao, navegador.
+            if (launchIntent("org.smarttube.stable") != null) {
+                i.setPackage("org.smarttube.stable");
+            } else if (launchIntent("com.google.android.youtube.tv") != null) {
+                i.setPackage("com.google.android.youtube.tv");
+            }
+            startActivity(i);
+        } catch (Exception e) {
+            Toast.makeText(this, R.string.cannot_open, Toast.LENGTH_SHORT).show();
+        }
+    }
+
+
     // ------------------------------------------------------------- hardware/tick
 
     private final Runnable tickRunnable = new Runnable() {
@@ -1669,6 +2742,20 @@ public class MainActivity extends Activity {
             hwRam.setText("RAM " + (ram < 0 ? "—" : ram + "%"));
             hwEspaco.setText("Espaço " + (espaco < 0 ? "—" : espaco + "%"));
             hwNet.setText("Internet " + netText);
+            hwTemp.setTextColor(temp > 85 ? 0xFFF87171 : 0xCCFFFFFF);
+            if (temp > 85 && System.currentTimeMillis() - lastTempWarn > 5 * 60_000) {
+                lastTempWarn = System.currentTimeMillis();
+                tempBanner.setText("Temperatura alta: " + temp
+                        + "°C — considere pausar ou ventilar o projetor");
+                tempBanner.setVisibility(View.VISIBLE);
+                tempBanner.bringToFront();
+                handler.postDelayed(new Runnable() {
+                    @Override
+                    public void run() {
+                        tempBanner.setVisibility(View.GONE);
+                    }
+                }, 8000);
+            }
         } catch (Exception ignored) {
             // Indicadores nunca derrubam a tela.
         }

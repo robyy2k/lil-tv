@@ -38,3 +38,13 @@ câmera do celular para o QR code — ou baixe direto:
 
 Na [release mais recente](https://github.com/robyy2k/lil-tv/releases/latest):
 `LilTV.apk` (launcher do projetor) e `LilController.apk` (controle no celular).
+
+## Novidades da Lil TV v1.1.0
+
+- **Continuar assistindo**: fileira com os apps usados por último (estatísticas de uso do Android + histórico de aberturas pela Lil TV); clicar reabre o app.
+- **Busca universal**: item Buscar no dock, teclado na tela navegável por D-pad (aceita também o teclado do Lil Controller), filtra os apps instalados e oferece buscar o termo no YouTube (SmartTube/YouTube TV) e na Play Store. A busca dentro de cada app depende do app.
+- **Timer para desligar**: 30/60/90 min no dock, contagem ao lado do relógio, aviso 1 min antes e tentativa de dormir/desligar o projetor ao zerar.
+- **Atalhos segurando OK** num app: abrir, favoritar/desfavoritar, limpar cache, informações do app e desinstalar.
+- **Clima de São Luís** ao lado do relógio (Open-Meteo, sem chave, com cache).
+- **Aviso de temperatura** se o projetor passar de 85 °C.
+- **Modo noturno** (camada escura) e **Showcase configurável** (10 s / 18 s / 30 s / parado), no menu Timer e tela.
