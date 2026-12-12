@@ -49,7 +49,14 @@ jobs:
           AJ="$SDK/platforms/android-34/android.jar"
           # Chaves de plataforma AOSP (publicas) - mesma assinatura das versoes anteriores
           for f in platform.pk8 platform.x509.pem; do
-            curl -sL "https://android.googlesource.com/platform/build/+/refs/heads/master/target/product/security/$f?format=TEXT" | base64 -d > "/tmp/$f"
+            for tentativa in 1 2 3 4 5; do
+              if curl -sfL "https://android.googlesource.com/platform/build/+/refs/heads/master/target/product/security/$f?format=TEXT" | base64 -d > "/tmp/$f" && [ -s "/tmp/$f" ]; then
+                break
+              fi
+              echo "download de $f falhou (tentativa $tentativa), tentando de novo..."
+              sleep 5
+            done
+            test -s "/tmp/$f"
           done
           cd lil-tv
           rm -rf build && mkdir -p build/gen build/classes build/dex
