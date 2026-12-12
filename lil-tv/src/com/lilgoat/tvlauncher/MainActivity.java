@@ -265,7 +265,7 @@ public class MainActivity extends Activity {
         gridCardW = (screenW - 2 * sideMargin - 2 * Glass.dp(this, 20)
                 - 5 * gap) / COLS;
         gridCardH = gridCardW * 9 / 16;
-        sidePanelW = Math.round(screenW * 0.24f);
+        sidePanelW = Math.round(screenW * 0.28f);
 
         SharedPreferences prefs = getSharedPreferences(PREFS, Context.MODE_PRIVATE);
         Skin.setCurrent(prefs.getInt(KEY_SKIN, Skin.GLASS));
@@ -1000,10 +1000,10 @@ public class MainActivity extends Activity {
 
         final TextView text = new TextView(this);
         text.setText(Skin.display(label));
-        text.setTextSize(Skin.isNeon() ? 21 : 19);
+        text.setTextSize(Skin.isNeon() ? 18 : 19);
         text.setTextColor(Skin.textPrimary());
         text.setTypeface(Skin.bodyTypeface(true));
-        if (Skin.isNeon()) text.setLetterSpacing(0.1f);
+        if (Skin.isNeon()) text.setLetterSpacing(0.02f);
         text.setSingleLine(true);
         text.setFocusable(false);
         item.addView(text);
