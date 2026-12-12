@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Lil TV</string>
+    <string name="row_favorites">Favoritos</string>
+    <string name="row_apps">Apps</string>
+    <string name="hero_empty_title">Lil TV</string>
+    <string name="hero_empty_kind">Escolha um app para começar</string>
+    <string name="dock_wifi">Wi-Fi</string>
+    <string name="dock_bluetooth">Bluetooth</string>
+    <string name="dock_settings">Ajustes</string>
+    <string name="dock_apps">Apps</string>
+    <string name="dock_controller">Lil Controller</string>
+    <string name="add_favorite">Adicionado aos favoritos</string>
+    <string name="remove_favorite">Removido dos favoritos</string>
+    <string name="cannot_open">Não foi possível abrir este app</string>
+    <string name="add_tile_hint">Adicionar</string>
+</resources>

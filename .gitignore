@@ -1,0 +1,11 @@
+*.apk
+*.idsig
+keystore.jks
+*.jks
+*.keystore
+adb_key.pem
+adb_key.pem.pub
+build/
+app/build/
+toolchain/
+showcase/
