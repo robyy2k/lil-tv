@@ -97,4 +97,34 @@ jobs:
         with:
           tag_name: v2.3.0
           name: Lil TV Lite v2.3.0 + TV ao vivo v1.2 + Lil Controller v2.5
-          body: |
+          body: |          body: |
+            **Lil TV Lite v2.3.0** — tela inicial minimalista para TV Box
+            fraco (testado num Intelbras Izy Play de 1 GB de RAM): uma tela
+            só, 4 apps grandes (os primeiros instalados entre Globoplay,
+            YouTube, YouCine, Claro TV, Netflix, Prime Video, Disney+, Max,
+            Spotify e Plex), relógio/data e fileira TV ao vivo / Apps /
+            Ajustes / Lil Controller. APK de 25 KB, sem recomendações nem
+            propaganda. Mostra o IP local do aparelho no rodapé para
+            conectar o Lil Controller. Mesmo pacote do Lil TV completo
+            (`com.lilgoat.tvlauncher`): instale um OU outro.
+
+            **TV ao vivo v1.2** — canais abertos brasileiros ao vivo
+            (Globo, GloboNews, SBT, Record, Band e mais de 380 canais da
+            lista pública iptv-org), player ExoPlayer, troca de canal pelo
+            D-pad, Canal +/− e teclas de mídia. Alguns canais podem estar
+            fora do ar na fonte. O botão TV ao vivo do Lite só aparece com
+            este app instalado.
+
+            **Lil Controller v2.5** — controle pelo celular via ADB na rede
+            local: digite o IP do aparelho uma vez, fica salvo e conecta
+            sozinho ao abrir. Sem IPs embutidos. Funciona no projetor
+            HY320 e em TV boxes (injetor de teclas próprio onde o Android
+            bloqueia o método antigo), com feedback háptico e aba de mídia.
+
+            **Lil TV v2.0.0** — launcher completo do projetor, sem mudanças
+            nesta release (APK reconstruído das mesmas fontes).
+          files: |
+            lil-tv/build/LilTV.apk
+            lil-tv-lite/build/LilTVLite.apk
+            tv-ao-vivo/build/TVAovivo.apk
+            lil-controller/LilController.apk
