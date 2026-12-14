@@ -48,6 +48,35 @@ public class MainActivity extends Activity {
     private AdbClient adb;
     private AdbClient adbRaw;
     private volatile AdbClient.RawStream rawStream;
+    private volatile boolean injectorMode = false;
+
+    /** Injetor de teclas (dex) p/ aparelhos onde o SELinux bloqueia /dev/input (ex.: IZY01). */
+    private static final String INJECT_JAR_B64 =
+            "UEsDBBQAAAAIAMCajl0xdglSnQYAAIwLAAALABwAY2xhc3Nlcy5kZXhVVAkAAwhsIGsIbCBrdXgLAAEEAAAAAAT+/wAAbZZfbBtF"
+            + "Hsd/s7v2Out1st60SRp6YNyGS2kSp2nTpEnhStOA3DqA0jZSC5y09o6bJfba8dpOCncVd0iI0x0gkBCIB8SfSvSBk+4BCYQELyDB"
+            + "A0Lonu8kTj0kHorE0x1ISPCd2bXjAht98vv5N7+Z+c13Z3fH5dvG9OF5mvlmM3HwAnFr6fXZN+yx9NqNT55nf3nyrb8liepEtL12"
+            + "xKbo+tQgWqIwvgf8gRGJxi9hVdj3FKJh2C9gEaKnEfyvTnQN9rE40Z/B0+Cv4DnwKngdXAXXwDvgffAh+Aj8G3wH0hhjEtwHfg8e"
+            + "By+Aq+Bd8Dm4Dv4PkgmiO8ACWAOPgBIogwBsgcfAs+BN8B74AHwNfgDDfUS3gQkwDebACXAanAcO4GALXAFPgefAi+AVcBX8HbwL"
+            + "PgSfgs/Bv8B1cANAHooBTEcmSIF+MAAskKZQ10GwC+wGQxRqOxJpPwpuAXvBbSAL9oH9YIzC+yGukXg4F4t+90VzZxCPR/OLy4h8"
+            + "ka9H9UzAT0Z1HYnyrZ58UefxKEfUeioe1rIryslEfgHx2yPf7fErPf5Ij9+Mh+vZ3TPXSJTTjypvlfokaEZag+ZJaGrIXAV/E9IO"
+            + "0JzUgdHv5JqTsl2Xagur06LUw4zmMGhS2n5akFpoNCVtH01HehyTNkb3SE3C+QYwQ07qYtFRadN0XFqd7pYa9cu8NOq9U1qd7pJ6"
+            + "xWmWwr3AIo3FpYF/YOgXw+GxPk1W/FUs1CabipGt2wn7e9uwk4MmY/oX2n+060rMIiWepnZKjJBOMWJy3BuxcMy61S+rTyKqgW8R"
+            + "/1rsI+MAbVpi9aaxF1Xvt4bkqkfZIfKnk9hnpjFKRxAflnGb+dNDUfS3sqfMVsalr5CpiBGEHVUPyhGmFVP2FjOIvpYBawn9TNrL"
+            + "NCpCgv2ZIdx9k40qh2WfDDOpyBSM+xvyM31oE798K4HKs0ynrNJHRZVRPaNjF9QzMWT4VhytpjKvXIFvyxp8yxI7Q51XVRr/dlS9"
+            + "A6Ol0cNUbPVeTVE3LXGfDe32Mft/9vBcq4/uVRRdRNFLGVdYcVM+ScmEPXa4OEb7Vodp8wSjl5fM+Epc9E+hXfq6WNtrSjfjPlNb"
+            + "0boZ6orayRh/e9/5KOekqawosU6O8MOc2PgrKaWoKpTV0jQaE+scpHOofReeb9/ajZqxNuiyD+qFuih0gJ74sZ/aqPa8uPcs9Rm7"
+            + "U5X3XOxpk9HEGbZnwGNDA8we2L74sXfmpYveP19iafy2WDrNBgeivWhF74/OO6NjFblPh7v7VZG5Q/JJYN2snUtEEpFNRnaE4sc9"
+            + "32veTdry6mqGWJ6UfIFSef9RXmrWGlOPOm2H2GliBVIKeTIKnZZF0gqn80gvFEgt4N9IwfHdRs1zc7Ugd/Zy0OTVpUqttLFIe7ot"
+            + "bY9v5fJ+vdVcbnO/uUjDNzed4ZejhtGC61Ta3kbO8f1a02l6NT93br1R2woWMZOoKufVcidb5TJvcHeVOy5HSbu7LXKSs80Gd6qL"
+            + "dMuvhX/Z58GG53f7WN1wJzEdRiqOfym3VHGCoNtXhpa3S7wu6lykwZ5w3m/yS6K73RN8oChEvDmGiT3/klDr57GTLa/i/nyIUGEh"
+            + "1E6swcsVjJtb4c31mrtIsdXle05dIO3chQeXia1Rcu00bll4kbJWIHaR7Id+uazBh36l1puCnWLVh4ODdCC6h1PrTsPdchp8yhMy"
+            + "T+Wl2iuO70CA/WebrSLZndRaMJU/6flYFu3piZ3ljbZX4lEfijv1OvddSjqB0LFRdkqcFN6mWLnSCtZJL9ca9ztVTolLvCmLpz54"
+            + "4frJgBsNSIrnk+XJvbuz/ygmC6W457drG5x0L1iu1puXSas6yFdraEvUnUbAMTvpdbE/Kj4lsEPcgudzigX1ioecZi0UhDSYKpkt"
+            + "bIQqX/EqFS+gWNuptDC4NA+U6VV25cqp+cezRae0gcVlF7Iu385OZEu1at2ryK0+Wa25HA0NXuFOwNG47gSTpXVe2gha1SC7UHYq"
+            + "AZ/IVj1/0ql72YWZoxPZYN2ZPIROQiS3fORQsejOzBdnjx52D/FjfPpYabY8N+POlWZLzuyxeXcWo7Z5I8B06DQ/NTM1M+nydvaP"
+            + "+HCxE3vZSEq+dv70hPalzoxrOuv7TpfvjGeMm98pnXfRNWPnPNL7ruqcUUVO55yq0s5ZVaOd86o4C3XOrHHaObeyTJgjzq5q5Itv"
+            + "MLOi8wiSlUw4lzjbahnaqTXyxTdctUJf1BqP4uL7TlFcnKl/AlBLAQIeAxQAAAAIAMCajl0xdglSnQYAAIwLAAALABgAAAAAAAAA"
+            + "AACwgQAAAABjbGFzc2VzLmRleFVUBQADCGwga3V4CwABBAAAAAAE/v8AAFBLBQYAAAAAAQABAFEAAADiBgAAAAA=";
     private final ExecutorService io = Executors.newCachedThreadPool();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private TextView status;
@@ -77,7 +106,7 @@ public class MainActivity extends Activity {
         adb = new AdbClient(this);
         adbRaw = new AdbClient(this);
         SharedPreferences prefs = getSharedPreferences("remote", MODE_PRIVATE);
-        String ip = prefs.getString("ip", "100.86.164.60");
+        String ip = prefs.getString("ip", "");
 
         LinearLayout root = new LinearLayout(this);
         root.setOrientation(LinearLayout.VERTICAL);
@@ -100,7 +129,7 @@ public class MainActivity extends Activity {
         root.addView(buildBottomNav());
         setContentView(root);
         selectTab(0);
-        connect();
+        if (!ip.isEmpty()) connect();
     }
 
     // ================= Header =================
@@ -211,10 +240,9 @@ public class MainActivity extends Activity {
 
         // Main grid
         LinearLayout main = card();
-        main.addView(buttonRow(new String[]{"↩ Voltar", "⌂ Home", "☰ Menu"}, new int[]{4, 3, 82}));
-        main.addView(buttonRow(new String[]{"▦ Recentes", "⌕ Buscar", "⚙ Ajustes"}, new int[]{187, 84, 176}));
+        main.addView(buttonRow(new String[]{"↩ Voltar", "⌂ Home", "⚙ Ajustes"}, new int[]{4, 3, 176}));
         main.addView(buttonRow(new String[]{"Vol −", "Mudo", "Vol +"}, new int[]{25, 164, 24}));
-        main.addView(buttonRow(new String[]{"Canal −", "Entrada", "Canal +"}, new int[]{167, 178, 166}));
+        main.addView(buttonRow(new String[]{"Canal −", "⏻ Power", "Canal +"}, new int[]{167, 26, 166}));
         page.addView(main);
         return page;
     }
@@ -329,12 +357,12 @@ public class MainActivity extends Activity {
 
         LinearLayout conn = card();
         conn.addView(sectionTitle("Conexão"));
-        conn.addView(text("IP do projetor na rede Tailscale. Funciona de qualquer rede, com o Tailscale ligado no celular e no projetor.", 13, MUTED, false));
+        conn.addView(text("Digite o IP do aparelho na rede local (Wi-Fi de casa). O IP fica salvo e o app conecta sozinho ao abrir.", 13, MUTED, false));
         ipField = new EditText(this);
         ipField.setText(ip);
         ipField.setTextColor(TEXT);
         ipField.setHintTextColor(MUTED);
-        ipField.setHint("IP do projetor (Tailscale)");
+        ipField.setHint("Ex.: 192.168.1.10");
         ipField.setTextSize(16);
         ipField.setBackground(roundStroke(BTN, 16, BORDER));
         ipField.setPadding(dp(16), dp(13), dp(16), dp(13));
@@ -351,27 +379,6 @@ public class MainActivity extends Activity {
         statusDetail.setPadding(0, dp(10), 0, 0);
         conn.addView(statusDetail);
         page.addView(conn);
-
-        LinearLayout power = card();
-        power.addView(sectionTitle("Energia"));
-        LinearLayout powerRow = row();
-        Button powerBtn = actionButton("⏻ Liga/Desliga", 0xFF8E2434);
-        press(powerBtn, () -> key(26), false);
-        powerRow.addView(powerBtn, weightedBtn());
-        Button wake = actionButton("Acordar", BTN);
-        press(wake, () -> key(224), false);
-        powerRow.addView(wake, weightedBtn());
-        power.addView(powerRow);
-        page.addView(power);
-
-        LinearLayout about = card();
-        about.addView(sectionTitle("Como usar"));
-        about.addView(text("• Controle: navegação, D-pad e botões principais.\n"
-                + "• Mídia: o que está tocando, play/pause e avançar ou voltar 10s ou 5s.\n"
-                + "• Teclado: digita no celular e envia para o projetor.\n"
-                + "• Segure o D-pad ou o volume para repetir o comando.\n"
-                + "• Se não conectar, confira se o Tailscale está ligado nos dois aparelhos e aceite o aviso na tela do projetor, se aparecer.", 14, MUTED, false));
-        page.addView(about);
         return page;
     }
 
@@ -438,6 +445,7 @@ public class MainActivity extends Activity {
 
     private void connect() {
         String ip = ipField.getText().toString().trim();
+        if (ip.isEmpty()) { setStatus("Digite o IP do aparelho na aba Mais."); return; }
         getSharedPreferences("remote", MODE_PRIVATE).edit().putString("ip", ip).apply();
         setStatus("Conectando em " + ip + "...");
         polling = false;
@@ -448,18 +456,32 @@ public class MainActivity extends Activity {
             try {
                 adb.connect(ip, 5555);
                 String model = adb.shell("getprop ro.product.model").trim();
+                injectorMode = false;
                 try {
                     String devs = adb.shell("cat /proc/bus/input/devices");
-                    String event = findEventDevice(devs);
-                    adbRaw.connect(ip, 5555);
-                    rawStream = adbRaw.openRaw("shell:cat > /dev/input/" + event);
+                    if (devs.contains("sunxi-ir-uinput")) {
+                        String event = findEventDevice(devs);
+                        adbRaw.connect(ip, 5555);
+                        rawStream = adbRaw.openRaw("shell:cat > /dev/input/" + event);
+                    } else {
+                        // SELinux bloqueia escrita em /dev/input e /dev/uhid (ex.: Izy Play):
+                        // sobe um injetor persistente via app_process e manda os keycodes por ele.
+                        String have = adb.shell("ls -l /data/local/tmp/inject.jar 2>/dev/null").trim();
+                        if (!have.contains(" 1865 ")) {
+                            adb.shell("echo " + INJECT_JAR_B64 + " | base64 -d > /data/local/tmp/inject.jar");
+                        }
+                        adbRaw.connect(ip, 5555);
+                        rawStream = adbRaw.openRaw("shell:app_process -cp /data/local/tmp/inject.jar / Injector");
+                        injectorMode = true;
+                    }
                 } catch (Exception e) {
                     rawStream = null;
+                    injectorMode = false;
                 }
-                ui.post(() -> setStatus("Conectado ao projetor (" + model + ") via " + ip));
+                ui.post(() -> setStatus("Conectado (" + model + ") via " + ip));
                 startPolling();
             } catch (Exception e) {
-                ui.post(() -> setStatus("Falhou: " + e.getMessage() + " — confere se o Tailscale tá ligado nos dois e aceita o aviso na tela do projetor, se aparecer."));
+                ui.post(() -> setStatus("Falhou: " + e.getMessage() + " — confere se tá na mesma rede Wi-Fi e aceita o aviso na tela da TV, se aparecer."));
             }
         });
     }
@@ -517,7 +539,7 @@ public class MainActivity extends Activity {
         lastState = st;
         ui.post(() -> {
             if (st == 3 || st == 2) {
-                String t = title != null ? title : "Tocando no projetor";
+                String t = title != null ? title : "Tocando agora";
                 String p = (st == 3 ? "▶ Tocando · " : "⏸ Pausado · ") + fmtTime(pos);
                 String glyph = st == 3 ? "⏸" : "▶";
                 if (mediaTitle != null) mediaTitle.setText(t);
@@ -544,8 +566,23 @@ public class MainActivity extends Activity {
     }
 
     private void key(int code) {
+        if (code == 176) { // Ajustes: tecla não abre nada na maioria das caixas
+            shell("am start -n com.android.tv.settings/.MainSettings || am start -a android.settings.SETTINGS");
+            return;
+        }
         AdbClient.RawStream rs = rawStream;
         if (rs == null) { shell("input keyevent " + code); return; }
+        if (injectorMode) {
+            io.execute(() -> {
+                try {
+                    rs.write((code + "\n").getBytes("UTF-8"));
+                } catch (Exception e) {
+                    rawStream = null;
+                    shell("input keyevent " + code);
+                }
+            });
+            return;
+        }
         int linux = (code == 26 || code == 224) ? 116 : code;
         io.execute(() -> {
             try {
@@ -580,10 +617,9 @@ public class MainActivity extends Activity {
 
     /** FF/RW keyevents jump ~10s in most apps; for 5s we send the key and rely on app step, documented in UI. */
     private void seekSeconds(int seconds) {
-        // Most TV apps step 10s per FF/RW press. For a smaller step, dispatch rewind/fast-forward media key.
-        if (seconds == 10) key(90);
-        else if (seconds == -10) key(89);
-        else shell("cmd media_session dispatch " + (seconds > 0 ? "fast-forword" : "rewind"));
+        // cmd media_session não existe em várias TV boxes (ex.: IZY01);
+        // FF/RW injetado funciona em qualquer aparelho.
+        key(seconds > 0 ? 90 : 89);
     }
 
     private void sendText() {
@@ -764,6 +800,7 @@ public class MainActivity extends Activity {
         final Handler handler = new Handler(Looper.getMainLooper());
         final Runnable[] repeater = new Runnable[1];
         repeater[0] = () -> {
+            vibrateTick();
             action.run();
             handler.postDelayed(repeater[0], 90);
         };
@@ -786,11 +823,17 @@ public class MainActivity extends Activity {
         });
     }
 
-    private void vibrate() {
+    /** Sensação de toque: pulso curto e firme ao apertar qualquer botão. */
+    private void vibrate() { vibratePulse(28, 230); }
+
+    /** Pulso leve a cada repetição ao segurar D-pad/volume. */
+    private void vibrateTick() { vibratePulse(10, 140); }
+
+    private void vibratePulse(long ms, int amplitude) {
         try {
             Vibrator vibrator = (Vibrator) getSystemService(Context.VIBRATOR_SERVICE);
-            if (vibrator != null) {
-                vibrator.vibrate(VibrationEffect.createOneShot(10, VibrationEffect.DEFAULT_AMPLITUDE));
+            if (vibrator != null && vibrator.hasVibrator()) {
+                vibrator.vibrate(VibrationEffect.createOneShot(ms, amplitude));
             }
         } catch (Exception ignored) {}
     }

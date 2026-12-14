@@ -84,3 +84,39 @@ if not tv_icon.exists():
     d.rounded_rectangle([96,150,416,362],radius=36,outline=(255,255,255,255),width=28)
     d.polygon([(226,205),(226,307),(322,256)],fill=(255,255,255,255))
     tv.save(tv_icon)
+
+# Lil TV Lite: icone + QR (checkout limpo do CI)
+lite_icon = ROOT/"lil-tv-lite/res/drawable/icon.png"
+if not lite_icon.exists():
+    lite_icon.parent.mkdir(parents=True, exist_ok=True)
+    tv = Image.new("RGBA",(512,512),(0,0,0,0))
+    m = Image.new("L",(512,512),0)
+    ImageDraw.Draw(m).rounded_rectangle([0,0,512,512],radius=100,fill=255)
+    tv.paste(gradient(512,(30,27,75),(124,58,237)),(0,0),m)
+    d = ImageDraw.Draw(tv)
+    d.rounded_rectangle([96,150,416,362],radius=28,fill=(255,255,255,255))
+    d.polygon([(226,205),(226,307),(316,256)],fill=(124,58,237,255))
+    tv.save(lite_icon)
+lite_qr = ROOT/"lil-tv-lite/res/drawable-nodpi/qr_lil_controller.png"
+if not lite_qr.exists():
+    lite_qr.parent.mkdir(parents=True, exist_ok=True)
+    img.save(lite_qr)
+
+# TV ao vivo: icone + banner
+tvv_icon = ROOT/"tv-ao-vivo/res/drawable-xhdpi/icon.png"
+if not tvv_icon.exists():
+    tvv_icon.parent.mkdir(parents=True, exist_ok=True)
+    tv = Image.new("RGBA",(512,512),(0,0,0,0))
+    m = Image.new("L",(512,512),0)
+    ImageDraw.Draw(m).rounded_rectangle([0,0,512,512],radius=100,fill=255)
+    tv.paste(gradient(512,(185,28,28),(239,68,68)),(0,0),m)
+    d = ImageDraw.Draw(tv)
+    d.rounded_rectangle([96,150,416,362],radius=28,fill=(255,255,255,255))
+    d.polygon([(226,205),(226,307),(316,256)],fill=(220,38,38,255))
+    tv.resize((96,96),Image.LANCZOS).save(tvv_icon)
+    banner = Image.new("RGB",(320,180),(10,10,14))
+    bd = ImageDraw.Draw(banner)
+    bd.rounded_rectangle([60,40,260,140],radius=16,fill=(220,38,38))
+    bd.polygon([(145,70),(145,110),(180,90)],fill=(255,255,255))
+    banner.save(ROOT/"tv-ao-vivo/res/drawable-xhdpi/banner.png")
+print("lite/tv assets ok")

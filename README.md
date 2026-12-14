@@ -113,3 +113,46 @@ Na [release mais recente](https://github.com/robyy2k/lil-tv/releases/latest):
 - **Clima de São Luís** ao lado do relógio (Open-Meteo, sem chave, com cache).
 - **Aviso de temperatura** se o projetor passar de 85 °C.
 - **Modo noturno** (camada escura) e **Showcase configurável** (10 s / 18 s / 30 s / parado), no menu Timer e tela.
+
+## 🪶 Lil TV Lite
+
+Versão minimalista para **TV Box fraco** (testada num Intelbras Izy Play
+com 1 GB de RAM e Android 10): uma tela só, sem recomendações, sem
+propaganda e sem serviços em segundo plano. APK de **25 KB**.
+
+
+- **4 apps grandes**: os primeiros instalados no aparelho entre
+  Globoplay, YouTube, YouCine, Claro TV, Netflix, Prime Video, Disney+,
+  Max, Spotify e Plex — card de app que você não tem não aparece.
+- Relógio e data em português, fileira **TV ao vivo / Apps / Ajustes /
+  Lil Controller** (o botão TV ao vivo só aparece com o app abaixo
+  instalado).
+- Mostra o **IP local do aparelho** no rodapé e na tela do Lil
+  Controller (com QR para baixar o controle no celular).
+- Mesmo pacote do Lil TV completo (`com.lilgoat.tvlauncher`): instale
+  **um ou outro**. Fonte em [`lil-tv-lite/`](lil-tv-lite/), build com
+  `lil-tv-lite/build.sh`.
+
+Para usar como tela inicial: instale o APK, aperte HOME e escolha o
+**Lil TV Lite** como padrão (ou via ADB:
+`cmd package set-home-activity --user 0 com.lilgoat.tvlauncher/.MainActivity`).
+
+## 📡 TV ao vivo
+
+Canais abertos brasileiros ao vivo num app leve (ExoPlayer): **Globo,
+GloboNews, SBT, Record, Band** no topo e mais de 380 canais da lista
+pública [iptv-org](https://github.com/iptv-org/iptv). Troca de canal
+pelo D-pad, Canal +/− e teclas de mídia do Lil Controller
+(play/pause, próximo/anterior). Alguns canais podem estar fora do ar
+na fonte. Pacote `com.lilgoat.tvaovivo`, fonte em
+[`tv-ao-vivo/`](tv-ao-vivo/), build com `tv-ao-vivo/build.sh`
+(baixa as dependências do Media3 na primeira vez).
+
+## 🎮 Lil Controller v2.5
+
+Controle pelo celular via ADB na **rede local**: digite o IP do
+aparelho uma vez (ele aparece no rodapé do Lil TV Lite), fica salvo e
+o app **conecta sozinho ao abrir**. Sem nenhum IP embutido. Funciona
+no projetor HY320 e em TV boxes comuns — onde o Android bloqueia o
+método antigo de envio de teclas, sobe um injetor próprio. Abas
+Controle, Mídia, Teclado e Mais (só Conexão), com feedback háptico.
