@@ -97,7 +97,7 @@ jobs:
         with:
           tag_name: v2.3.0
           name: Lil TV Lite v2.3.0 + TV ao vivo v1.2 + Lil Controller v2.5
-          body: |          body: |
+          body: |      
             **Lil TV Lite v2.3.0** — tela inicial minimalista para TV Box
             fraco (testado num Intelbras Izy Play de 1 GB de RAM): uma tela
             só, 4 apps grandes (os primeiros instalados entre Globoplay,
