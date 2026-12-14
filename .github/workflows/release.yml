@@ -1,4 +1,4 @@
-name: Build e release (Lil TV + Lil Controller)
+name: Build e release (Lil TV + Lite + TV ao vivo + Lil Controller)
 
 on:
   push:
@@ -80,40 +80,21 @@ jobs:
             --out build/LilTV.apk build/aligned.apk
           "$BT/apksigner" verify build/LilTV.apk && ls -lh build/LilTV.apk
 
-      - name: Publicar release v2.0.0
+
+      - name: Build Lil TV Lite e TV ao vivo
+        run: |
+          SDK="$ANDROID_HOME"
+          BT="$SDK/build-tools/34.0.0"
+          AJ="$SDK/platforms/android-34/android.jar"
+          cd lil-tv-lite
+          JAVA_HOME="$JAVA_HOME" BUILD_TOOLS="$BT" ANDROID_JAR="$AJ" bash build.sh
+          cd ../tv-ao-vivo
+          JAVA_HOME="$JAVA_HOME" BUILD_TOOLS="$BT" ANDROID_JAR="$AJ" bash build.sh
+          ls -lh ../lil-tv-lite/build/LilTVLite.apk build/TVAovivo.apk
+
+      - name: Publicar release v2.3.0
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.0.0
-          name: Lil TV v2.0.0 + Lil Controller v2.1
+          tag_name: v2.3.0
+          name: Lil TV Lite v2.3.0 + TV ao vivo v1.2 + Lil Controller v2.5
           body: |
-            **Lil TV v2.0.0** — pacote de melhorias completo:
-
-            - **Sons de navegação** sintetizados estilo console (clique ao
-              navegar, confirmar ao abrir), com liga/desliga em Ajustes.
-            - **Animação de abertura** na partida fria e **transição ao
-              abrir app** (expande + fade para preto, fade-in ao voltar).
-            - **Protetor de tela Cinema**: relógio vermelho discreto com
-              grão de filme e deslocamento anti burn-in após 2/5/10 min
-              sem uso (padrão 5); qualquer tecla acorda sem disparar ação.
-            - **Agora tocando**: card na home com a mídia em reprodução
-              (MediaSession), pausar/retomar e próxima faixa pelo D-pad.
-              Requer conceder o listener uma vez via ADB:
-              `cmd notification allow_listener com.lilgoat.tvlauncher/com.lilgoat.tvlauncher.MediaNotificationListener`
-            - **Entradas/HDMI** no menu lateral (abre a tela de entradas
-              do sistema quando existe; neste aparelho cai nos Ajustes).
-            - **Perfis Roberth/Jucy**: favoritos, skin e modo noturno
-              próprios por perfil, troca pelo menu lateral.
-            - **Backup de configurações**: exportar/importar em Ajustes
-              (`/sdcard/LilTV/backup.json`, com fallback para a pasta do app).
-            - **Skins novas**: **Arcade** (retrô 80/90, grade neon em
-              perspectiva, apps como cartuchos) e **Lo-fi** (tons quentes,
-              chuva, relógio grande) — agora são cinco skins.
-            - Correções: menus centrais roláveis (itens de backup
-              alcançáveis em todas as skins) e rótulos sem truncar.
-
-            **Lil Controller v2.1** — antigo "Controle HY320", renomeado e com
-            logo própria. Baixe pelo QR na tela do projetor ou direto pelo
-            arquivo `LilController.apk` abaixo.
-          files: |
-            lil-tv/build/LilTV.apk
-            lil-controller/LilController.apk
