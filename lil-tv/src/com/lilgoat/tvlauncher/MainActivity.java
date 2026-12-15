@@ -155,14 +155,50 @@ public class MainActivity extends Activity {
                     "Em seu segundo ano, Batman enfrenta o Charada nas ruas de Gotham."},
     };
 
-    /** Skin Cinema: a home mostra SOMENTE estes tres apps de streaming. */
+    /** Skin Cinema: tres posteres de streaming, os primeiros instalados
+     *  e habilitados desta lista (sem poster morto de app que saiu). */
     private static final String[][] CINEMA_STREAMING = {
             {"com.nuvio.app", "Nuvio", "Sua biblioteca de filmes e séries"},
             {"com.crunchyroll.crunchyroid", "Crunchyroll",
                     "Anime, do clássico ao lançamento"},
             {"com.world.youcinetv", "YouCine",
                     "Catálogo completo pra maratonar"},
+            {"com.globo.globotv", "Globoplay", "Novelas, séries e ao vivo"},
+            {"org.smarttube.stable", "SmartTube", "YouTube sem anúncios"},
+            {"com.google.android.youtube.tv", "YouTube", "Vídeos pra maratonar"},
+            {"com.netflix.mediaclient", "Netflix", "Filmes e séries"},
+            {"com.spotify.tv.android", "Spotify", "Música pra relaxar"},
     };
+
+    private boolean isInstalledEnabled(String pkg) {
+        try { return getPackageManager().getApplicationInfo(pkg, 0).enabled; }
+        catch (Exception e) { return false; }
+    }
+
+    /** IP local do aparelho na rede de casa (pra digitar no Lil Controller). */
+    private String localIp() {
+        try {
+            java.util.Enumeration<java.net.NetworkInterface> ifs =
+                    java.net.NetworkInterface.getNetworkInterfaces();
+            String fallback = null;
+            while (ifs.hasMoreElements()) {
+                java.net.NetworkInterface ni = ifs.nextElement();
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                java.util.Enumeration<java.net.InetAddress> addrs = ni.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    java.net.InetAddress a = addrs.nextElement();
+                    if (a instanceof java.net.Inet4Address && !a.isLoopbackAddress()) {
+                        String ip = a.getHostAddress();
+                        if (ip.startsWith("192.168.") || ip.startsWith("10.")
+                                || ip.startsWith("172.")) return ip;
+                        if (fallback == null) fallback = ip;
+                    }
+                }
+            }
+            if (fallback != null) return fallback;
+        } catch (Exception ignored) { }
+        return "sem rede";
+    }
 
     private static final String[] DEFAULT_FAVS = {
             "org.smarttube.stable",
@@ -1614,6 +1650,7 @@ public class MainActivity extends Activity {
     private static final int MENU_SETTINGS = 7;
     private static final int MENU_PROFILE = 8;
     private static final int MENU_INPUTS = 9;
+    private static final int MENU_TV = 10;
 
     private FrameLayout buildSideMenu() {
         FrameLayout overlay = new FrameLayout(this);
@@ -1673,7 +1710,7 @@ public class MainActivity extends Activity {
         brandSub.setPadding(0, Glass.dp(this, 2), 0, Glass.dp(this, 12));
         panel.addView(brandSub);
 
-        Object[][] items = {
+        java.util.List<Object[]> itemList = new ArrayList<>(java.util.Arrays.asList(new Object[][]{
                 {MENU_HOME, R.drawable.ic_home, "Início"},
                 {MENU_SEARCH, R.drawable.ic_search, "Buscar"},
                 {MENU_RECENTS, R.drawable.ic_history, "Recentes"},
@@ -1684,8 +1721,11 @@ public class MainActivity extends Activity {
                 {MENU_PROFILE, R.drawable.ic_home, "Perfil: " + profileName()},
                 {MENU_INPUTS, R.drawable.ic_apps, "Entradas/HDMI"},
                 {MENU_SETTINGS, R.drawable.ic_settings, "Ajustes"},
-        };
-        for (Object[] item : items) {
+        }));
+        if (isInstalledEnabled("com.lilgoat.tvaovivo")) {
+            itemList.add(4, new Object[]{MENU_TV, R.drawable.ic_apps, "TV ao vivo"});
+        }
+        for (Object[] item : itemList) {
             View v = sideMenuItem((Integer) item[0], (Integer) item[1],
                     (String) item[2]);
             panel.addView(v);
@@ -1862,6 +1902,9 @@ public class MainActivity extends Activity {
             case MENU_CONTROLLER:
                 showControllerTutorial();
                 break;
+            case MENU_TV:
+                launchApp("com.lilgoat.tvaovivo");
+                break;
             case MENU_SKINS:
                 showSkinsMenu(overlayReturnFocus);
                 break;
@@ -1945,9 +1988,18 @@ public class MainActivity extends Activity {
         leftEdgeViews.clear();
 
         if (Skin.isCinema()) {
-            // Home Cinema: somente os tres cartazes de streaming.
-            for (int i = 0; i < CINEMA_STREAMING.length; i++) {
-                String[] s = CINEMA_STREAMING[i];
+            // Home Cinema: tres cartazes de streaming instalados.
+            java.util.List<String[]> cinemaShown = new ArrayList<>();
+            for (String[] c : CINEMA_STREAMING) {
+                if (cinemaShown.size() < 3 && isInstalledEnabled(c[0])) {
+                    cinemaShown.add(c);
+                }
+            }
+            if (cinemaShown.isEmpty()) {
+                for (int i = 0; i < 3; i++) cinemaShown.add(CINEMA_STREAMING[i]);
+            }
+            for (int i = 0; i < cinemaShown.size(); i++) {
+                String[] s = cinemaShown.get(i);
                 AppEntry found = null;
                 for (AppEntry e : allApps) {
                     if (s[0].equals(e.pkg)) {
@@ -4860,7 +4912,8 @@ public class MainActivity extends Activity {
                 "3. Abra o arquivo e permita a instalação (se o Android "
                         + "perguntar, toque em \u201cInstalar mesmo assim\u201d).",
                 "4. Abra o Lil Controller com o celular na mesma rede "
-                        + "Wi-Fi do projetor — ele conecta sozinho.",
+                        + "Wi-Fi e digite o IP deste aparelho: " + localIp()
+                        + " — fica salvo e conecta sozinho nas próximas vezes.",
                 "5. Use o D-pad, os botões de mídia e o teclado do celular "
                         + "para comandar a Lil TV.",
                 "Pronto! Para fechar esta tela, desça até o botão Fechar "

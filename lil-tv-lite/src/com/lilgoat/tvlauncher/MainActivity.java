@@ -152,14 +152,28 @@ public class MainActivity extends Activity {
         row.setGravity(Gravity.CENTER);
         List<View> cards = new ArrayList<>();
         List<String[]> shown = new ArrayList<>();
+        android.content.SharedPreferences prefs =
+                getSharedPreferences("lite", MODE_PRIVATE);
+        for (int i = 0; i < 4; i++) {
+            String pkg = prefs.getString("slot" + i + "_pkg", null);
+            String label = prefs.getString("slot" + i + "_label", null);
+            if (pkg != null && label != null && isInstalled(pkg)) {
+                shown.add(new String[]{label, pkg});
+            }
+        }
         for (String[] app : APPS) {
-            if (shown.size() < 4 && isInstalled(app[1])) shown.add(app);
+            boolean dup = false;
+            for (String[] x : shown) if (x[1].equals(app[1])) dup = true;
+            if (!dup && shown.size() < 4 && isInstalled(app[1])) shown.add(app);
         }
         if (shown.isEmpty()) {
             for (int i = 0; i < 4 && i < APPS.length; i++) shown.add(APPS[i]);
         }
-        for (String[] app : shown) {
+        for (int idx = 0; idx < shown.size(); idx++) {
+            String[] app = shown.get(idx);
+            final int slot = idx;
             View card = appCard(app[0], app[1], 262, 168, 24);
+            card.setOnLongClickListener(v -> { showPicker(slot); return true; });
             cards.add(card);
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(
                     ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
@@ -362,6 +376,46 @@ public class MainActivity extends Activity {
         if (grid.getChildCount() > 0) grid.getChildAt(0).requestFocus();
     }
 
+    /** Segurar OK num card grande: escolher qual app fica naquele lugar. */
+    private void showPicker(final int slot) {
+        LinearLayout col = new LinearLayout(this);
+        col.setOrientation(LinearLayout.VERTICAL);
+        col.setPadding(px(70), px(48), px(70), px(40));
+        col.addView(text("Escolher app deste lugar", 34, Color.WHITE, true));
+        col.addView(text("Toque num app pra ele ficar no card grande. VOLTAR cancela.",
+                20, Color.rgb(150, 150, 160), false));
+
+        GridLayout grid = new GridLayout(this);
+        grid.setColumnCount(5);
+        Intent q = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LEANBACK_LAUNCHER);
+        List<ResolveInfo> list = getPackageManager().queryIntentActivities(q, 0);
+        for (ResolveInfo ri : list) {
+            String pkg = ri.activityInfo.packageName;
+            if (pkg.equals(getPackageName())) continue;
+            String label = ri.loadLabel(getPackageManager()).toString();
+            View card = appCard(label, pkg, 196, 112, 19);
+            card.setOnClickListener(v -> {
+                getSharedPreferences("lite", MODE_PRIVATE).edit()
+                        .putString("slot" + slot + "_pkg", pkg)
+                        .putString("slot" + slot + "_label", label)
+                        .apply();
+                recreate();
+            });
+            GridLayout.LayoutParams p = new GridLayout.LayoutParams();
+            p.setMargins(px(10), px(14), px(10), px(6));
+            grid.addView(card, p);
+        }
+        ScrollView scroll = new ScrollView(this);
+        scroll.addView(grid);
+        LinearLayout.LayoutParams sp = new LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT);
+        sp.setMargins(0, px(24), 0, 0);
+        col.addView(scroll, sp);
+
+        showOverlay(col);
+        if (grid.getChildCount() > 0) grid.getChildAt(0).requestFocus();
+    }
+
     private void showController() {
         LinearLayout row = new LinearLayout(this);
         row.setOrientation(LinearLayout.HORIZONTAL);
@@ -385,10 +439,10 @@ public class MainActivity extends Activity {
         TextView steps = text(
                 "1. Aponte a câmera do celular pro QR code\n" +
                 "   ou baixe em github.com/robyy2k/lil-tv/releases\n\n" +
-                "2. Instale o Lil Controller e ligue o Tailscale\n" +
-                "   no celular\n\n" +
-                "3. Nas configurações do Lil Controller,\n" +
-                "   coloque o IP desta TV:",
+                "2. Instale o Lil Controller no celular,\n" +
+                "   na mesma rede Wi-Fi desta TV\n\n" +
+                "3. Na aba Mais do Lil Controller,\n" +
+                "   digite o IP desta TV:",
                 23, Color.rgb(205, 205, 215), false);
         LinearLayout.LayoutParams stp = new LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
