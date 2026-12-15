@@ -63,7 +63,7 @@ jobs:
           "$BT/aapt2" compile --dir res -o build/res.zip
           "$BT/aapt2" link -o build/base.apk -I "$AJ" --manifest AndroidManifest.xml \
             --java build/gen --min-sdk-version 28 --target-sdk-version 30 \
-            --version-code 17 --version-name 2.0.0 build/res.zip
+            --version-code 21 --version-name 2.1.0 build/res.zip
           javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$AJ" \
             -classpath "$BT/core-lambda-stubs.jar" -Xlint:-options \
             -d build/classes $(find src build/gen -name '*.java')
@@ -92,13 +92,13 @@ jobs:
           JAVA_HOME="$JAVA_HOME" BUILD_TOOLS="$BT" ANDROID_JAR="$AJ" bash build.sh
           ls -lh ../lil-tv-lite/build/LilTVLite.apk build/TVAovivo.apk
 
-      - name: Publicar release v2.3.0
+      - name: Publicar release v2.4.0
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.3.0
-          name: Lil TV Lite v2.3.0 + TV ao vivo v1.2 + Lil Controller v2.5
+          tag_name: v2.4.0
+          name: Lil TV v2.1.0 + Lil TV Lite v2.4.0 + TV ao vivo v1.2 + Lil Controller v2.5
           body: |      
-            **Lil TV Lite v2.3.0** — tela inicial minimalista para TV Box
+            **Lil TV Lite v2.4.0** — tela inicial minimalista para TV Box
             fraco (testado num Intelbras Izy Play de 1 GB de RAM): uma tela
             só, 4 apps grandes (os primeiros instalados entre Globoplay,
             YouTube, YouCine, Claro TV, Netflix, Prime Video, Disney+, Max,
@@ -121,8 +121,11 @@ jobs:
             HY320 e em TV boxes (injetor de teclas próprio onde o Android
             bloqueia o método antigo), com feedback háptico e aba de mídia.
 
-            **Lil TV v2.0.0** — launcher completo do projetor, sem mudanças
-            nesta release (APK reconstruído das mesmas fontes).
+            **Lil TV v2.1.0** — launcher completo do projetor, agora com
+            IP local no tutorial do Lil Controller, TV ao vivo no menu
+            lateral (se o app estiver instalado) e skin Cinema só com
+            pôsteres de apps instalados. O Lite ganhou seletor de apps:
+            segure OK num card grande pra escolher o que fica ali.
           files: |
             lil-tv/build/LilTV.apk
             lil-tv-lite/build/LilTVLite.apk
