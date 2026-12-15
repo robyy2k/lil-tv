@@ -38,7 +38,7 @@ KEYS="$HOME/android-keys"
 if [ ! -f "$KEYS/platform.pk8" ] || [ ! -f "$KEYS/platform.x509.pem" ]; then
   mkdir -p build/keys
   for f in platform.pk8 platform.x509.pem; do
-    curl -sL "https://android.googlesource.com/platform/build/+/refs/heads/master/target/product/security/$f?format=TEXT" \
+    curl -sfL --retry 5 --retry-delay 3 "https://android.googlesource.com/platform/build/+/refs/heads/master/target/product/security/$f?format=TEXT" \
       | base64 -d > "build/keys/$f"
   done
   KEYS="build/keys"

@@ -17,14 +17,14 @@ if [ ! -d libs/x ]; then
   echo "Baixando dependências (Media3 1.4.1 + Guava)..."
   mkdir -p libs/x
   for a in media3-common media3-container media3-datasource media3-decoder media3-exoplayer media3-exoplayer-hls media3-extractor; do
-    curl -sfL "https://dl.google.com/android/repository/addons_list-5.xml" > /dev/null || true
-    curl -sfL "https://maven.google.com/androidx/media3/$a/1.4.1/$a-1.4.1.aar" -o "libs/$a.aar"
+    curl -sfL --retry 5 --retry-delay 3 "https://dl.google.com/android/repository/addons_list-5.xml" > /dev/null || true
+    curl -sfL --retry 5 --retry-delay 3 "https://maven.google.com/androidx/media3/$a/1.4.1/$a-1.4.1.aar" -o "libs/$a.aar"
     mkdir -p "libs/x/$a" && (cd "libs/x/$a" && unzip -qo "../../$a.aar" classes.jar)
   done
-  curl -sfL "https://repo1.maven.org/maven2/com/google/guava/guava/32.1.2-android/guava-32.1.2-android.jar" -o libs/guava.jar
-  curl -sfL "https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.2/failureaccess-1.0.2.jar" -o libs/failureaccess.jar
-  curl -sfL "https://repo1.maven.org/maven2/com/google/guava/listenablefuture/9999.0-empty-to-avoid-conflict-with-guava/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar" -o libs/listenablefuture.jar
-  curl -sfL "https://maven.google.com/androidx/annotation/annotation-jvm/1.7.1/annotation-jvm-1.7.1.jar" -o libs/annotation.jar
+  curl -sfL --retry 5 --retry-delay 3 "https://repo1.maven.org/maven2/com/google/guava/guava/32.1.2-android/guava-32.1.2-android.jar" -o libs/guava.jar
+  curl -sfL --retry 5 --retry-delay 3 "https://repo1.maven.org/maven2/com/google/guava/failureaccess/1.0.2/failureaccess-1.0.2.jar" -o libs/failureaccess.jar
+  curl -sfL --retry 5 --retry-delay 3 "https://repo1.maven.org/maven2/com/google/guava/listenablefuture/9999.0-empty-to-avoid-conflict-with-guava/listenablefuture-9999.0-empty-to-avoid-conflict-with-guava.jar" -o libs/listenablefuture.jar
+  curl -sfL --retry 5 --retry-delay 3 "https://maven.google.com/androidx/annotation/annotation-jvm/1.7.1/annotation-jvm-1.7.1.jar" -o libs/annotation.jar
 fi
 rm -rf build && mkdir -p build/gen build/classes build/dex
 
@@ -51,7 +51,7 @@ KEYS="$HOME/android-keys"
 if [ ! -f "$KEYS/platform.pk8" ] || [ ! -f "$KEYS/platform.x509.pem" ]; then
   mkdir -p build/keys
   for f in platform.pk8 platform.x509.pem; do
-    curl -sL "https://android.googlesource.com/platform/build/+/refs/heads/master/target/product/security/$f?format=TEXT" \
+    curl -sfL --retry 5 --retry-delay 3 "https://android.googlesource.com/platform/build/+/refs/heads/master/target/product/security/$f?format=TEXT" \
       | base64 -d > "build/keys/$f"
   done
   KEYS="build/keys"
