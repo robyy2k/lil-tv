@@ -156,3 +156,5 @@ o app **conecta sozinho ao abrir**. Sem nenhum IP embutido. Funciona
 no projetor HY320 e em TV boxes comuns — onde o Android bloqueia o
 método antigo de envio de teclas, sobe um injetor próprio. Abas
 Controle, Mídia, Teclado e Mais (só Conexão), com feedback háptico.
+
+<!-- release v2.3.0 -->
