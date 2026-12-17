@@ -148,7 +148,7 @@ na fonte. Pacote `com.lilgoat.tvaovivo`, fonte em
 [`tv-ao-vivo/`](tv-ao-vivo/), build com `tv-ao-vivo/build.sh`
 (baixa as dependências do Media3 na primeira vez).
 
-## 🎮 Lil Controller v2.6
+## 🎮 Lil Controller v2.6.1
 
 Controle pelo celular via ADB na **rede local**, com **descoberta
 automática**: ao abrir, ele procura os aparelhos na mesma Wi-Fi e
