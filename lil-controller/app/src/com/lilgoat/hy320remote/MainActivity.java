@@ -3,6 +3,8 @@ package com.lilgoat.hy320remote;
 import android.app.Activity;
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -10,23 +12,44 @@ import android.os.Handler;
 import android.os.Looper;
 import android.os.VibrationEffect;
 import android.os.Vibrator;
+import android.net.wifi.WifiManager;
+import android.text.Editable;
 import android.text.TextUtils;
+import android.text.TextWatcher;
+import android.util.Base64;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.Inet4Address;
+import java.net.InetAddress;
+import java.net.InetSocketAddress;
+import java.net.NetworkInterface;
+import java.net.Socket;
+import java.nio.ByteBuffer;
+import java.nio.ByteOrder;
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.Comparator;
+import java.util.Enumeration;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 
@@ -77,6 +100,78 @@ public class MainActivity extends Activity {
             + "+HCxE3vZSEq+dv70hPalzoxrOuv7TpfvjGeMm98pnXfRNWPnPNL7ruqcUUVO55yq0s5ZVaOd86o4C3XOrHHaObeyTJgjzq5q5Itv"
             + "MLOi8wiSlUw4lzjbahnaqTXyxTdctUJf1BqP4uL7TlFcnKl/AlBLAQIeAxQAAAAIAMCajl0xdglSnQYAAIwLAAALABgAAAAAAAAA"
             + "AACwgQAAAABjbGFzc2VzLmRleFVUBQADCGwga3V4CwABBAAAAAAE/v8AAFBLBQYAAAAAAQABAFEAAADiBgAAAAA=";
+    /** Lista apps do aparelho (nome, pacote, activity, ícone) rodando nele via app_process. */
+    private static final String APPS_JAR_MD5 = "e329519a4131b9c77b1c751fcc1cca1e";
+    private static final String APPS_JAR_B64 =
+            "UEsDBBQAAAAIABoBkV2AxYLGqBAAALgeAAALABwAY2xhc3Nlcy5kZXhVVAkAA0NSI2tDUiNrdXgLAAEEAAAAAAT+/wAAfZl7cFz1"
+            + "dcfPvXcf8u5Kururh72W0Gq1smWwHpb1WFky0cuCRWuj2rLAcgBf7V5JF6/urveuhBQIwSEUkhAIrZsSoGkgQEhDCaWdKdM2ndJm"
+            + "MtOENJmGP8hM6AyUlkzLZGgmZZqmM/R7fve38vqRSPPROff8fvf3OL9zzr2rzZmbgb6DKZp5tPf90W8PmD/53w/1f3nrfm3j578a"
+            + "+0dP2zdevYaoSESbCwMRkj+/bCV6hVz7IZDSiAYh4x6iKORTPqJjkAN+IhXy2R1EbzQQvQvZj1F4pGFwCEyDDJgDC8AAReCAu8Dd"
+            + "4F5wHjwAPgseAY+BC+AZ8BJ4Bfwl+GvwGvgu+B74J/Bj8Cb4BWjEAkfBbeA8eB78APwc7MQaD4GToAi+BF4E/wDeAf5Gor1gBiyB"
+            + "+8GT4BXwOvhX8CGobSJKgAFwCzgLPgWeAC+BH4L/BGozUQwcBLMgC7bABfA8+CvwffBT8A74N/A++AD8N/g1+Ah4dxLVgBCIgEaw"
+            + "C3SDSXALKIPz4FFwATwDvgXeBL8ETbuIJsDHQQ6sg0+Dz4HHwBPga+BV8PfgdfAT8B74APwfUGNE9aAN7AU9YBhMgFMgDzbBA+AR"
+            + "8GXwHHgJvAZ+AN4Eb4P3wH+BXwF1N/YGYiAJDoARMAFuAEfBIjgDHLAJzoNHwBPgafA8+Db4LvgheAu8D34NfC1EYdAMEmAfGAAT"
+            + "YBbcCm4HJrDBBkAoUwjUgjC5cY8QIaQLtXEugHaQAB0gCTrBHrAXdIF94FpwHdgPukEP6AV94ADoBwc5l8jNsSEwzDkHRmT+jYIx"
+            + "cBhcDz4GxsEEmARTYBocATeAG0Ea3ARmyc3Vk+AUWASnwcfBbSAgcz6FTQalPh52963K6zqps12X+o3Q66U+V2W/FTpcTj5p3y19"
+            + "yDrCUPQ7Ax3hRFxw8mFXtsm5dkud+zdLH/O8MenrsuyflP1bpc7rqej3yHlZ/4zs3yn7N0n9YTl+pxx/t9QvVOm8hhapPwW9UZ5v"
+            + "SvbZU7VHPu9n5Rr43F+U814n543Is6/oB6TOZ3NQ6jdL/S9w73Gp/x30Oam/XqW/UdXnp1V2Xs/vSP1nVfoHVX3+B/qJyryRi/aa"
+            + "iBsnA3I9t0hd59ot9ZYqPRlx9zJYta+hqnPkGN4fuajPSZ+MyD5eeOH3IP1UQ5aQKn1WyE66IOUTvC5pZ/mokK30h0JW2jvp68Q5"
+            + "66c7iONYpXXiuK2jeeI4rUcLn59CZSHddr5+hjiu2ugocd620OOQHmS3R0gP2UL6hPTCrknpEbKZ8kJ20pqQTXSXkP30iJDX0e/L"
+            + "fk8KWUNPE+fGHnG/D6taEut1xwsicp4jzpeEuK5Fdt4nZCM9yOeAClIUcgc5Qsbpj4nrU4foH0HEbwjZTs8S16udtCn26Y4f25Z9"
+            + "9Cd8lrj+hJB76Cni2FXpMSGj9E1ya92LxPkYoruF3E2fFLKF7pXy00IO0P3EuarS54SspW8Jv9YJ2SH3m5TzJ7HTe4jzSqGzQnqp"
+            + "IGQPnROyl7aE3E8PC6nRF4VsoK8KeZBeELKRviFklP6UOB/d8feguqwKGZPS3U8XPPMHQl5LXyPO0yh9RsgD9ICQYfq8kG77tXK8"
+            + "6+CJL3As487nifN4Pz0kZD19ibieu/36oJ0R0u1/ABHlEbKNPkVc63upJKROfyRkK70s4sv94XrVF+Z4JvobFJKF1kqeEDx1seZx"
+            + "++tos2S7Jn5Ru3T3udWmpKhNTZHdp5KuBpR6hefQRH1+QndrfoRmVJVmNI3seA9WElDrVYUUMc9XdXdNRf06kUV+WPn6Wd19bkRo"
+            + "xKfBVy1KgCJqR8cQxujALkNKJGrHx6B1JIZhG0UkhJQ29GpRgaeTkvoQRgp5Yl4Dq0vScU9ItePjmD+pDyMfQj6772MU8YV8bb52"
+            + "svW9sAV87mwJXyNWFIMlSuPKqTP11KjS+KmlOjq1pFNCDaK1DntcgivseD3GPBUPIgZrqTiuk74nDA8owk+v6u7zJwpvRZU4VnKQ"
+            + "VCWkRuGZi3rttm5j1SqF1LDKOavgPBT6W92tmTG0jHh5fUtKLUXVM3Sur4ESSkhJaGEqxpswS8RjH99JR5J2vBm1MuGNYaW7McqS"
+            + "GqKodpLs8Si1n7B1rke23oKWkDfSfi6+C/Ed8oa9YRkD+/l8lHi/B5LP8vu6+x4RRSTa8X7sDecRflm344PQQxiLnzIBNaVifVpC"
+            + "24N5h9ESgc+7EbMB9ZzOORvAdQpZyvfpfF98BL1s/RCPooU1v/CbRj/GfLdjxPkzAdRVheYVP8ZKKWGhlfQ22ALKYWWHvI7jOqR0"
+            + "qf72mKbSvGcHndOD4vxTnj00ooTouNdHKW+NkHY8glFDyrwZoOMnVdj9NL8MfVmlLu24z0spXxBnEqacGvKd0/0iXvzZlMI7HeK5"
+            + "fLxjjpiUr4bmwTk9wL2UJPaH+PSFffwsCqHvPlF/PeJdrJn9qcRvUOK9Iv755x2dxDPjnHiLConnU53IQzdH/v2yHKmFf/j6P2D/"
+            + "oqh9PoopOURACD6147XIdFvfjxMKBW19DypgKNj+ZxGcQBfHlqYkY96vIPIHG2I04w96bP0w5g/V2PE+upUCNaka7F2/XtjaH4qk"
+            + "Dz6uUZf3TY9H6XrXv5Lyn6i0BiPtM8GgsoRTObh7BzVhUefi+9izQZzEaHJ8mM6MYg3Is68HQ4HKmmJ0njrakcl9nRRUQsGOODIY"
+            + "fb5JoUBboI9GAhp2WdJv5N6Bkj4NGQimgk2wHREjtAVx7i9zZHioFJ+FzwLKiPL+R6W+DM/9Xh0lAh3wx7V4B90bqJE1xYfg/pCf"
+            + "GcVIOKIeRhTOkF/leLFxGn0YOYVcnfH7EaMDeDMO+RM4yRnNr7aXhxu83KJ0aTEcVbEvTX1+PqeYfwUnn2Bv+FvIrTp8hjHtd8X+"
+            + "eJQYfVnUHLZHNN4pW9v8UWR0VtzNLS2eaFXNulPcPecJiTt5dL6vz89r6kUkzPDc2jIqgA+jxTRTagn/tWidIM6Jo2Lckj4pJb+3"
+            + "B7SUFhd+hE1r0+DHAfhx2kPzg5AnNaynRuTijE9TUbOV5Dg+0Q+GtFL8Bozf9Ra/LxT51RpnPYV5EuTmOokT45XyTH4x00Exk1/M"
+            + "hFE8GmLQK3bIeT9OUeQp14NxmvFqCtvm5HWkExbvJZYBrEbc14dKFhDWPur63pI/IuoHiWpyDb/nCEsrtDoaUjljUiq/aQxB21To"
+            + "pucWrbfHlLC+OdvdvbjYTU8rMNIX8PfUg9bY2OLmGD2Ji/3PbdJtCtVl/vmF52fv/MXsPR/h2VqH520dYoITcfPwi+rms93KrobF"
+            + "tx9UmvWPZtXNP0c9proPLCWqzyq762eVBn1z8fCi0lA/Ozv7nc8vfqTsqlciOj/KRW53S1m5ViVJ/Crkfh7g6xR+NaGr25+FVFFd"
+            + "SNr5nmFxPUwXP08p5L4H8/Ug/vL1kLzupCGRF6r85XECeA4E5X26lGE5RxJ39G/f2ylkH3agkPsZg+WAlCl5Dz8ld0tba9W7BUt+"
+            + "f1C6SOmmmrFs3rKt8vXkG3Olev0oea4f3bdAOyaO3zB5Rwo/VDtRLDoZyyn33GlsGKRMkTrFpEmZISVNaprJkJbOZEi5iRRUg0zl"
+            + "nuSBUQpsX42SmpkiLcP3Z9LkyaT5vgz+qJmbAF/Ajj8Z2pkx7FypYOV6swW7bNrl3rQQeOe4oqW41juRLVsbVnkrbS8XRil51S7F"
+            + "Yt7KGmWrYLu94lfrddx0CvkN0+2RuKJHyXR6JxzHLB81bGPFLI1Sx1X7TBXsZWtlvSSmG6XOq3biudZLWdNJzq+aa+Yotf32bqPU"
+            + "td1hpWQUV62s0ztpldeMYnKqsFZEZ2emUFozytWbu7InL22Udv2mHldtmjLsDcOpdu12U65k3GUs5c3eaamMUsN2r4LTm5607By7"
+            + "qnHbul628r2ThmMODYxS66Xmacsp5o2to2a5hNHZwTkjv2Gd7TVsu1AWDu09YmfzBceyV9BrtZAbpWuu0ilt22ZpKm84Ds9xZfsJ"
+            + "a8U2yuslrDd2leb51VLhLocPhQO/1yr0Tm6VzYlSydi6eb1cXC+fKJdMY22UmrY7XGpv3LbPlSx727zTNecNe6V3atUonTDPrZt2"
+            + "1ty+YbvFyJbZbeFqs7ud6p5HNrNm0Q2zaJWZ00UEqF5lzBTsFc6gi5ZjhRPr2VXXjVUjRaq63Lx0p5ktX2rDZixbBNHltsl1Ky9O"
+            + "+5LuW07ZXNv2pbCVzOU8xuVUccql9Wy5UOKDuLJD5YzlpkWQiGNwa0pTlXmqkOdbxBaar2p3Lr9hrQhHi7mvbh9DMF+0p3Eibu9d"
+            + "VdaMZZ81czcazupRTh/9kibnoutcSyFrcI7UV9nEbZcZxsgzf2ruCCkL5F1Ip7nMLqBCLqA4eha4RKoLi+S55cjkHCmLpC7CvMi1"
+            + "VDlN6ulJipy+Mmyip69yrJcYK+e6+/RvOYigkc1yqckbKw6FjKrSS5qRy8GUy4kiOWeUV9E7l5syEIyF0hbtlaneIwtcT3GtJz1n"
+            + "ZM+imMqSmjxRXl+iWKWj5fYzxOn1HJ1IH6P4ZW1ZOXpPZuLksakbjxynfb+xx5GJY5MTU7N3bHfdVelacHpOmKUNK1tZCPmMYtG0"
+            + "c1RvXProwJYcTq/SspE1yZdFqk6UyZvNm4ZN/qwba6xwDJkUlcp8Ib1iF0rmFOoe1WRlwWbNLhuW7VCwos2aWxTKolyUTbckkz9n"
+            + "2g6cTAGpTBct8nDlpWCl/k4ODVAdKkkhh6ncgyQfiouRd8i7nF93Vsm/XCgdM9Yw/YpZFkFBTdCmzWweC8xVpSKFq+zuwVNAmJaN"
+            + "9XyZgqzLicmPCw502gGlqrOrOqJdTMuDziGv1kx4b36raDqin/S7uF0u3L9qOMfMzTJ5LHiFanCQC0Z+He627I3CWcxpOUfWivBI"
+            + "jSVzkkJ5Y8nMT9i5tLhFXOHhSUFstJzGM2jz5mXy5U17BWHpy4s8JM8aPE4em5cXtM270nCBgXIME08ftgu2yFjrE2YuwyOSVljH"
+            + "6RbdoKWgVMT+AjjScnlL6N4iV33S8ESgRpT40pb7BiNfVSwszF8ys1tZdmDJxDMPk4ZKlYc9HuRU6/ASc9Py7GuRUhMi9Sz2+g5c"
+            + "ThbWbTiY1Yzcj1Mo4SDcUaatEnnxOLXYsr7kuL4NlgvbjzKqKVdiBeaTCPiSiE8PbGvk3RA+9wvBzhOKQ19R7r13OnV3Ygl7R4Yk"
+            + "DiXg3MT+BAe1lReJ0r2GOERDyURaOCYacaLd2VUze9ZZX3MSh5YRl+b+xJpldxtFK3Gof2h/wlk1ug/gJk6s3PLAgaWlXH9qaXDo"
+            + "YO6AOWL2jWQHl4f7c8PZwawxOJLKDWLUDbPkYDrclOrp7+nvzpkbiU+S2qS8pMR2qM3q7R66oFyj7sR1i7d5rHmm+dbmw81edRcb"
+            + "lJ1xt8XfrKDtcHMGtDf78I6s0n33eV5sUF6LvxtVlIcaFH51DmgP3ed5Oaacv8/zo5gSeLhJCfwM8keQ39mp7Hi8VQm80Qy9QbyH"
+            + "N+Pl+xqwt1W+n7e67/ETra7+uPz/3uU/mpT8HcvLre47+wut7vc3LPWqzxkVWfk+l8evfKer0cXvdfkzR+W7Xf5fU+X7XR9d/I5X"
+            + "ibvfifH3vJrU+X+Oiu7+r5j/d6nG3bn4e2BP3B2L98lfmPE4/D9NTXfn5v35pJ3/38kL57Xy98//D1BLAQIeAxQAAAAIABoBkV2A"
+            + "xYLGqBAAALgeAAALABgAAAAAAAAAAACwgQAAAABjbGFzc2VzLmRleFVUBQADQ1Ija3V4CwABBAAAAAAE/v8AAFBLBQYAAAAAAQAB"
+            + "AFEAAADtEAAAAAA=";
+
+    private static class AppEntry {
+        final String label, pkg, activity;
+        final Bitmap icon;
+        AppEntry(String label, String pkg, String activity, Bitmap icon) {
+            this.label = label; this.pkg = pkg; this.activity = activity; this.icon = icon;
+        }
+    }
+
     private final ExecutorService io = Executors.newCachedThreadPool();
     private final Handler ui = new Handler(Looper.getMainLooper());
     private TextView status;
@@ -90,6 +185,19 @@ public class MainActivity extends Activity {
     private Button playPauseBtn2;
     private EditText ipField;
     private EditText textField;
+    private LinearLayout devicesList;
+    private TextView discoveryStatus;
+    private Button scanBtn;
+    private LinearLayout appsGrid;
+    private TextView appsStatus;
+    private Button appsRefreshBtn;
+    private EditText appsSearch;
+    private final List<AppEntry> currentApps = new ArrayList<>();
+    private volatile boolean scanning = false;
+    private volatile boolean appsLoading = false;
+    private volatile String connectedIp = "";
+    private volatile String connectedLocale = "";
+    private volatile String appsLoadedForIp = "";
     private volatile boolean polling = false;
     private volatile int lastState = -1;
 
@@ -122,6 +230,7 @@ public class MainActivity extends Activity {
 
         tabPages.add(tabPage(buildControleTab()));
         tabPages.add(tabPage(buildMidiaTab()));
+        tabPages.add(tabPage(buildAppsTab()));
         tabPages.add(tabPage(buildTecladoTab()));
         tabPages.add(tabPage(buildMaisTab(ip)));
         for (View page : tabPages) content.addView(page, new FrameLayout.LayoutParams(-1, -1));
@@ -129,7 +238,7 @@ public class MainActivity extends Activity {
         root.addView(buildBottomNav());
         setContentView(root);
         selectTab(0);
-        if (!ip.isEmpty()) connect();
+        startDiscovery(true);
     }
 
     // ================= Header =================
@@ -352,12 +461,70 @@ public class MainActivity extends Activity {
         return page;
     }
 
+    private LinearLayout buildAppsTab() {
+        LinearLayout page = tabInner();
+
+        LinearLayout head = card();
+        LinearLayout headRow = row();
+        headRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView title = sectionTitle("Apps do aparelho");
+        title.setPadding(0, 0, 0, 0);
+        headRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
+        appsRefreshBtn = actionButton("Atualizar", BTN);
+        press(appsRefreshBtn, () -> ensureAppsLoaded(true), false);
+        LinearLayout.LayoutParams refreshLp = new LinearLayout.LayoutParams(dp(104), dp(42));
+        headRow.addView(appsRefreshBtn, refreshLp);
+        head.addView(headRow);
+        appsStatus = text("Conecta num aparelho pra ver os apps dele aqui.", 13, MUTED, false);
+        head.addView(appsStatus);
+        appsSearch = new EditText(this);
+        appsSearch.setHint("Buscar app...");
+        appsSearch.setTextColor(TEXT);
+        appsSearch.setHintTextColor(MUTED);
+        appsSearch.setTextSize(15);
+        appsSearch.setSingleLine(true);
+        appsSearch.setBackground(roundStroke(BTN, 16, BORDER));
+        appsSearch.setPadding(dp(14), dp(10), dp(14), dp(10));
+        LinearLayout.LayoutParams searchLp = new LinearLayout.LayoutParams(-1, -2);
+        searchLp.topMargin = dp(8);
+        head.addView(appsSearch, searchLp);
+        appsSearch.addTextChangedListener(new TextWatcher() {
+            @Override public void beforeTextChanged(CharSequence c, int a, int b, int d) {}
+            @Override public void onTextChanged(CharSequence c, int a, int b, int d) { renderApps(); }
+            @Override public void afterTextChanged(Editable e) {}
+        });
+        page.addView(head);
+
+        appsGrid = new LinearLayout(this);
+        appsGrid.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams gridLp = new LinearLayout.LayoutParams(-1, -2);
+        gridLp.topMargin = dp(12);
+        page.addView(appsGrid, gridLp);
+        return page;
+    }
+
     private LinearLayout buildMaisTab(String ip) {
         LinearLayout page = tabInner();
 
         LinearLayout conn = card();
         conn.addView(sectionTitle("Conexão"));
-        conn.addView(text("Digite o IP do aparelho na rede local (Wi-Fi de casa). O IP fica salvo e o app conecta sozinho ao abrir.", 13, MUTED, false));
+        conn.addView(text("O app procura sozinho os aparelhos na mesma rede Wi-Fi e conecta. Se achar mais de um, toca no que tu quer controlar.", 13, MUTED, false));
+        devicesList = new LinearLayout(this);
+        devicesList.setOrientation(LinearLayout.VERTICAL);
+        LinearLayout.LayoutParams devicesLp = new LinearLayout.LayoutParams(-1, -2);
+        devicesLp.topMargin = dp(8);
+        conn.addView(devicesList, devicesLp);
+        discoveryStatus = text("", 13, MUTED, false);
+        conn.addView(discoveryStatus);
+        scanBtn = actionButton("Procurar aparelhos na rede", BTN);
+        press(scanBtn, () -> startDiscovery(false), false);
+        LinearLayout.LayoutParams scanLp = new LinearLayout.LayoutParams(-1, dp(50));
+        scanLp.topMargin = dp(8);
+        conn.addView(scanBtn, scanLp);
+
+        TextView orText = text("Ou digita o IP do aparelho:", 13, MUTED, false);
+        orText.setPadding(0, dp(14), 0, 0);
+        conn.addView(orText);
         ipField = new EditText(this);
         ipField.setText(ip);
         ipField.setTextColor(TEXT);
@@ -392,9 +559,9 @@ public class MainActivity extends Activity {
         navLp.topMargin = dp(10);
         nav.setLayoutParams(navLp);
 
-        String[] icons = {"✦", "♫", "⌨", "•••"};
-        String[] labels = {"Controle", "Mídia", "Teclado", "Mais"};
-        for (int i = 0; i < 4; i++) {
+        String[] icons = {"✦", "♫", "▦", "⌨", "•••"};
+        String[] labels = {"Controle", "Mídia", "Apps", "Teclado", "Mais"};
+        for (int i = 0; i < 5; i++) {
             final int index = i;
             LinearLayout tab = new LinearLayout(this);
             tab.setOrientation(LinearLayout.VERTICAL);
@@ -404,7 +571,7 @@ public class MainActivity extends Activity {
             icon.setGravity(Gravity.CENTER);
             icon.setPadding(0, 0, 0, 0);
             tab.addView(icon);
-            TextView label = text(labels[i], 12, MUTED, true);
+            TextView label = text(labels[i], 11, MUTED, true);
             label.setGravity(Gravity.CENTER);
             label.setPadding(0, dp(2), 0, dp(4));
             tab.addView(label);
@@ -432,6 +599,7 @@ public class MainActivity extends Activity {
             tabIndicators.get(i).setVisibility(active ? View.VISIBLE : View.INVISIBLE);
         }
         vibrate();
+        if (index == 2) ensureAppsLoaded(false);
     }
 
     @Override
@@ -446,6 +614,11 @@ public class MainActivity extends Activity {
     private void connect() {
         String ip = ipField.getText().toString().trim();
         if (ip.isEmpty()) { setStatus("Digite o IP do aparelho na aba Mais."); return; }
+        connectTo(ip);
+    }
+
+    private void connectTo(final String ip) {
+        if (ipField != null) ipField.setText(ip);
         getSharedPreferences("remote", MODE_PRIVATE).edit().putString("ip", ip).apply();
         setStatus("Conectando em " + ip + "...");
         polling = false;
@@ -455,7 +628,16 @@ public class MainActivity extends Activity {
         io.execute(() -> {
             try {
                 adb.connect(ip, 5555);
-                String model = adb.shell("getprop ro.product.model").trim();
+                String[] props = adb.shell("getprop ro.product.model; getprop persist.sys.locale").trim().split("\n");
+                String model = props.length > 0 ? props[0].trim() : "Aparelho";
+                connectedIp = ip;
+                connectedLocale = props.length > 1 ? props[1].trim() : "";
+                getSharedPreferences("remote", MODE_PRIVATE).edit()
+                        .putString("model_" + ip, model).apply();
+                if (!ip.equals(appsLoadedForIp)) {
+                    synchronized (currentApps) { currentApps.clear(); }
+                    appsLoadedForIp = "";
+                }
                 injectorMode = false;
                 try {
                     String devs = adb.shell("cat /proc/bus/input/devices");
@@ -478,10 +660,382 @@ public class MainActivity extends Activity {
                     rawStream = null;
                     injectorMode = false;
                 }
-                ui.post(() -> setStatus("Conectado (" + model + ") via " + ip));
+                ui.post(() -> {
+                    setStatus("Conectado (" + model + ") via " + ip);
+                    if (currentTab == 2) ensureAppsLoaded(false);
+                    else if (appsStatus != null) appsStatus.setText("Toca na aba Apps pra ver os apps do " + model + ".");
+                });
                 startPolling();
             } catch (Exception e) {
                 ui.post(() -> setStatus("Falhou: " + e.getMessage() + " — confere se tá na mesma rede Wi-Fi e aceita o aviso na tela da TV, se aparecer."));
+            }
+        });
+    }
+
+
+    // ================= Descoberta automática na rede =================
+    private void startDiscovery(final boolean auto) {
+        if (scanning) return;
+        scanning = true;
+        if (discoveryStatus != null) discoveryStatus.setText("Procurando aparelhos na rede...");
+        if (scanBtn != null) scanBtn.setText("Procurando...");
+        if (!adb.connected) setStatus("Procurando aparelhos na rede...");
+        io.execute(() -> {
+            final List<String> found = scanNetwork();
+            ui.post(() -> {
+                scanning = false;
+                if (scanBtn != null) scanBtn.setText("Procurar aparelhos na rede");
+                renderDevices(found);
+                if (adb.connected) {
+                    if (discoveryStatus != null) discoveryStatus.setText(found.isEmpty()
+                            ? "Nenhum aparelho na rede local — conexão atual mantida."
+                            : found.size() + (found.size() == 1 ? " aparelho na rede. Toca nele pra trocar." : " aparelhos na rede. Toca em um pra trocar."));
+                    return;
+                }
+                String saved = getSharedPreferences("remote", MODE_PRIVATE).getString("ip", "");
+                if (found.isEmpty()) {
+                    if (discoveryStatus != null) discoveryStatus.setText(
+                            "Nenhum aparelho encontrado. Confere se a TV/projetor tá ligado, na mesma rede Wi-Fi e com a depuração ADB ligada — ou digita o IP abaixo.");
+                    if (!adb.connected) setStatus("Nenhum aparelho encontrado na rede");
+                } else if (found.contains(saved)) {
+                    if (discoveryStatus != null) discoveryStatus.setText(
+                            found.size() == 1 ? "Aparelho encontrado na rede." : found.size() + " aparelhos na rede — conectado no último usado, toca em outro pra trocar.");
+                    if (!saved.equals(connectedIp) || !adb.connected) connectTo(saved);
+                } else if (found.size() == 1) {
+                    if (discoveryStatus != null) discoveryStatus.setText("Aparelho encontrado na rede.");
+                    if (!found.get(0).equals(connectedIp) || !adb.connected) connectTo(found.get(0));
+                } else {
+                    if (discoveryStatus != null) discoveryStatus.setText(
+                            "Achei " + found.size() + " aparelhos na rede. Toca em um pra conectar:");
+                    if (!adb.connected) {
+                        setStatus("Achei " + found.size() + " aparelhos — escolhe um na aba Mais");
+                        if (auto) selectTab(4);
+                    }
+                }
+            });
+        });
+    }
+
+    private void renderDevices(List<String> found) {
+        if (devicesList == null) return;
+        devicesList.removeAllViews();
+        SharedPreferences prefs = getSharedPreferences("remote", MODE_PRIVATE);
+        String saved = prefs.getString("ip", "");
+        for (final String ip : found) {
+            String model = prefs.getString("model_" + ip, "");
+            String label = (model.isEmpty() ? "Aparelho" : model) + "  ·  " + ip;
+            if (ip.equals(connectedIp) && adb.connected) label += "  ·  conectado";
+            else if (ip.equals(saved)) label += "  ·  último usado";
+            Button b = actionButton("●  " + label, BTN);
+            b.setGravity(Gravity.CENTER_VERTICAL | Gravity.LEFT);
+            b.setPadding(dp(16), 0, dp(12), 0);
+            if (ip.equals(connectedIp) && adb.connected) {
+                b.setBackground(roundStroke(0xFF2A2140, 14, ACCENT));
+            }
+            press(b, () -> connectTo(ip), false);
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(52));
+            lp.setMargins(0, dp(4), 0, dp(4));
+            devicesList.addView(b, lp);
+        }
+    }
+
+    /** Varre a sub-rede /24 do Wi-Fi procurando ADB (porta 5555) de verdade. */
+    private List<String> scanNetwork() {
+        final List<String> found = Collections.synchronizedList(new ArrayList<String>());
+        String local = localIpv4();
+        if (local == null) return found;
+        String prefix = local.substring(0, local.lastIndexOf('.') + 1);
+        int own = Integer.parseInt(local.substring(local.lastIndexOf('.') + 1));
+        ExecutorService pool = Executors.newFixedThreadPool(64);
+        final CountDownLatch latch = new CountDownLatch(253);
+        for (int i = 1; i <= 254; i++) {
+            if (i == own) continue;
+            final String ip = prefix + i;
+            pool.execute(() -> {
+                try {
+                    if (probeAdb(ip)) found.add(ip);
+                } finally {
+                    latch.countDown();
+                }
+            });
+        }
+        try { latch.await(8, TimeUnit.SECONDS); } catch (InterruptedException ignored) {}
+        pool.shutdownNow();
+        Collections.sort(found, new Comparator<String>() {
+            @Override public int compare(String a, String b) {
+                return Integer.parseInt(a.substring(a.lastIndexOf('.') + 1))
+                        - Integer.parseInt(b.substring(b.lastIndexOf('.') + 1));
+            }
+        });
+        return found;
+    }
+
+    /** Confirma que é ADB: manda o CNXN e espera AUTH/CNXN, sem pedir autorização. */
+    private boolean probeAdb(String ip) {
+        Socket socket = new Socket();
+        try {
+            socket.connect(new InetSocketAddress(ip, 5555), 350);
+            socket.setSoTimeout(900);
+            byte[] banner = "host::\0".getBytes("UTF-8");
+            int cmd = 0x4e584e43; // CNXN
+            long crc = 0;
+            for (byte b : banner) crc += (b & 0xff);
+            ByteBuffer h = ByteBuffer.allocate(24).order(ByteOrder.LITTLE_ENDIAN);
+            h.putInt(cmd).putInt(0x01000001).putInt(1048576)
+             .putInt(banner.length).putInt((int) crc).putInt(cmd ^ 0xffffffff);
+            OutputStream out = socket.getOutputStream();
+            out.write(h.array());
+            out.write(banner);
+            out.flush();
+            InputStream in = socket.getInputStream();
+            byte[] header = new byte[24];
+            int off = 0;
+            while (off < 24) {
+                int n = in.read(header, off, 24 - off);
+                if (n < 0) return false;
+                off += n;
+            }
+            int resp = ByteBuffer.wrap(header).order(ByteOrder.LITTLE_ENDIAN).getInt();
+            return resp == 0x48545541 || resp == 0x4e584e43; // AUTH ou CNXN
+        } catch (Exception e) {
+            return false;
+        } finally {
+            try { socket.close(); } catch (Exception ignored) {}
+        }
+    }
+
+    private String localIpv4() {
+        try {
+            WifiManager wifi = (WifiManager) getApplicationContext().getSystemService(Context.WIFI_SERVICE);
+            if (wifi != null) {
+                int ipInt = wifi.getConnectionInfo().getIpAddress();
+                if (ipInt != 0) {
+                    return (ipInt & 0xff) + "." + ((ipInt >> 8) & 0xff) + "."
+                            + ((ipInt >> 16) & 0xff) + "." + ((ipInt >> 24) & 0xff);
+                }
+            }
+        } catch (Exception ignored) {}
+        String fallback = null;
+        try {
+            Enumeration<NetworkInterface> ifaces = NetworkInterface.getNetworkInterfaces();
+            while (ifaces.hasMoreElements()) {
+                NetworkInterface ni = ifaces.nextElement();
+                if (!ni.isUp() || ni.isLoopback()) continue;
+                String name = ni.getName().toLowerCase(Locale.US);
+                if (name.startsWith("tun") || name.startsWith("ppp") || name.contains("tailscale")) continue;
+                Enumeration<InetAddress> addrs = ni.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    InetAddress addr = addrs.nextElement();
+                    if (addr instanceof Inet4Address && addr.isSiteLocalAddress()) {
+                        if (name.startsWith("wlan")) return addr.getHostAddress();
+                        if (fallback == null) fallback = addr.getHostAddress();
+                    }
+                }
+            }
+        } catch (Exception ignored) {}
+        return fallback;
+    }
+
+    // ================= Apps do aparelho =================
+    private void ensureAppsLoaded(boolean force) {
+        if (!adb.connected) {
+            if (appsStatus != null) appsStatus.setText("Conecta num aparelho primeiro — ele é achado sozinho na rede, ou digita o IP na aba Mais.");
+            return;
+        }
+        if (appsLoading) return;
+        synchronized (currentApps) {
+            if (!force && connectedIp.equals(appsLoadedForIp) && !currentApps.isEmpty()) {
+                renderApps();
+                return;
+            }
+        }
+        appsLoading = true;
+        if (appsStatus != null) appsStatus.setText("Carregando os apps do aparelho...");
+        if (appsRefreshBtn != null) appsRefreshBtn.setText("...");
+        final String ip = connectedIp;
+        final String locale = connectedLocale;
+        polling = false; // libera o canal ADB pra listagem andar rápido
+        io.execute(() -> {
+            List<AppEntry> entries = null;
+            try {
+                String have = adb.shell("md5sum /data/local/tmp/apps.jar 2>/dev/null");
+                if (!have.contains(APPS_JAR_MD5)) {
+                    adb.shell("echo " + APPS_JAR_B64 + " | base64 -d > /data/local/tmp/apps.jar");
+                }
+                String arg = locale.matches("[a-z]{2,3}-[A-Z]{2}") ? " " + locale : "";
+                String out = adb.shell("app_process -cp /data/local/tmp/apps.jar / AppsList" + arg);
+                entries = parseApps(out);
+                if (entries.isEmpty()) entries = null;
+            } catch (Exception ignored) {
+                entries = null;
+            }
+            if (entries == null) {
+                try {
+                    entries = fallbackApps();
+                } catch (Exception ignored) {
+                    entries = new ArrayList<>();
+                }
+            }
+            final List<AppEntry> result = entries;
+            ui.post(() -> {
+                appsLoading = false;
+                if (appsRefreshBtn != null) appsRefreshBtn.setText("Atualizar");
+                if (!ip.equals(connectedIp)) { ensureAppsLoaded(true); return; }
+                synchronized (currentApps) {
+                    currentApps.clear();
+                    currentApps.addAll(result);
+                }
+                appsLoadedForIp = result.isEmpty() ? "" : ip;
+                renderApps();
+                if (result.isEmpty() && appsStatus != null) {
+                    appsStatus.setText("Não consegui listar os apps. Confere a conexão e toca em Atualizar.");
+                }
+            });
+            startPolling();
+        });
+    }
+
+    private List<AppEntry> parseApps(String out) {
+        List<AppEntry> entries = new ArrayList<>();
+        for (String line : out.split("\n")) {
+            String[] parts = line.split("\t", -1);
+            if (parts.length != 4) continue;
+            Bitmap icon = null;
+            if (!parts[3].equals("-") && parts[3].length() > 100) {
+                try {
+                    byte[] bytes = Base64.decode(parts[3], Base64.DEFAULT);
+                    icon = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                } catch (Exception ignored) {}
+            }
+            entries.add(new AppEntry(parts[0], parts[1], parts[2], icon));
+        }
+        return entries;
+    }
+
+    /** Plano B sem o helper: componentes via cmd package, nome aproximado. */
+    private List<AppEntry> fallbackApps() throws Exception {
+        Map<String, AppEntry> byPackage = new LinkedHashMap<>();
+        String[] categories = {"android.intent.category.LEANBACK_LAUNCHER", "android.intent.category.LAUNCHER"};
+        for (String category : categories) {
+            String out = adb.shell("cmd package query-activities --brief -a android.intent.action.MAIN -c " + category);
+            for (String line : out.split("\n")) {
+                String component = line.trim();
+                int slash = component.indexOf('/');
+                if (slash <= 0 || component.contains(" ")) continue;
+                String pkg = component.substring(0, slash);
+                String act = component.substring(slash + 1);
+                if (act.startsWith(".")) act = pkg + act;
+                if (!byPackage.containsKey(pkg)) {
+                    byPackage.put(pkg, new AppEntry(prettyAppName(pkg), pkg, act, null));
+                }
+            }
+        }
+        List<AppEntry> entries = new ArrayList<>(byPackage.values());
+        Collections.sort(entries, new Comparator<AppEntry>() {
+            @Override public int compare(AppEntry a, AppEntry b) {
+                return a.label.compareToIgnoreCase(b.label);
+            }
+        });
+        return entries;
+    }
+
+    private String prettyAppName(String pkg) {
+        Map<String, String> known = new LinkedHashMap<>();
+        known.put("com.google.android.youtube.tv", "YouTube");
+        known.put("com.google.android.youtube", "YouTube");
+        known.put("com.android.vending", "Google Play Store");
+        known.put("com.android.tv.settings", "Configurações");
+        known.put("com.droidlogic.tv.settings", "Configurações da TV");
+        known.put("com.netflix.ninja", "Netflix");
+        known.put("com.amazon.amazonvideo.livingroom", "Prime Video");
+        known.put("com.globo.globotv", "Globoplay");
+        known.put("com.spotify.tv.android", "Spotify");
+        known.put("com.tailscale.ipn", "Tailscale");
+        if (known.containsKey(pkg)) return known.get(pkg);
+        String last = pkg.substring(pkg.lastIndexOf('.') + 1);
+        if (last.isEmpty()) return pkg;
+        return Character.toUpperCase(last.charAt(0)) + last.substring(1);
+    }
+
+    private void renderApps() {
+        if (appsGrid == null) return;
+        String filter = appsSearch == null ? "" : appsSearch.getText().toString().trim().toLowerCase(Locale.US);
+        List<AppEntry> visible = new ArrayList<>();
+        synchronized (currentApps) {
+            for (AppEntry e : currentApps) {
+                if (filter.isEmpty() || e.label.toLowerCase(Locale.US).contains(filter)) visible.add(e);
+            }
+            if (appsStatus != null && !currentApps.isEmpty()) {
+                appsStatus.setText(currentApps.size() + " apps · toca em um pra abrir no aparelho");
+            }
+        }
+        appsGrid.removeAllViews();
+        for (int i = 0; i < visible.size(); i += 3) {
+            LinearLayout rowLayout = new LinearLayout(this);
+            rowLayout.setOrientation(LinearLayout.HORIZONTAL);
+            for (int j = 0; j < 3; j++) {
+                if (i + j < visible.size()) {
+                    rowLayout.addView(appCell(visible.get(i + j)),
+                            new LinearLayout.LayoutParams(0, -2, 1f));
+                } else {
+                    rowLayout.addView(new View(this), new LinearLayout.LayoutParams(0, -2, 1f));
+                }
+            }
+            appsGrid.addView(rowLayout);
+        }
+    }
+
+    private View appCell(final AppEntry entry) {
+        LinearLayout cell = new LinearLayout(this);
+        cell.setOrientation(LinearLayout.VERTICAL);
+        cell.setGravity(Gravity.CENTER_HORIZONTAL);
+        cell.setBackground(roundStroke(CARD, 18, BORDER));
+        cell.setElevation(dp(3));
+        cell.setPadding(dp(8), dp(14), dp(8), dp(12));
+        LinearLayout.LayoutParams cellLp = new LinearLayout.LayoutParams(0, -2, 1f);
+        cellLp.setMargins(dp(4), dp(4), dp(4), dp(4));
+        cell.setLayoutParams(cellLp);
+
+        if (entry.icon != null) {
+            ImageView img = new ImageView(this);
+            img.setImageBitmap(entry.icon);
+            img.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            cell.addView(img, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        } else {
+            TextView letter = text(entry.label.isEmpty() ? "?" : entry.label.substring(0, 1).toUpperCase(Locale.US), 24, TEXT, true);
+            letter.setGravity(Gravity.CENTER);
+            letter.setBackground(gradient(ACCENT, ACCENT2, 16));
+            cell.addView(letter, new LinearLayout.LayoutParams(dp(56), dp(56)));
+        }
+        TextView label = text(entry.label, 12, TEXT, false);
+        label.setGravity(Gravity.CENTER);
+        label.setMaxLines(2);
+        label.setEllipsize(TextUtils.TruncateAt.END);
+        LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(-1, -2);
+        labelLp.topMargin = dp(8);
+        cell.addView(label, labelLp);
+        press(cell, () -> launchApp(entry), false);
+        return cell;
+    }
+
+    private void launchApp(final AppEntry entry) {
+        if (!adb.connected) { toast("Não conectado"); return; }
+        if (!entry.pkg.matches("[A-Za-z0-9._]+") || !entry.activity.matches("[A-Za-z0-9._$]+")) return;
+        toast("Abrindo " + entry.label + " no aparelho...");
+        io.execute(() -> {
+            try {
+                String out = adb.shell("input keyevent 224; am start -n '"
+                        + entry.pkg + "/" + entry.activity + "' 2>&1");
+                if (out.contains("Error") || out.contains("Exception")) {
+                    String monkey = adb.shell("monkey -p " + entry.pkg
+                            + " -c android.intent.category.LEANBACK_LAUNCHER 1 2>&1");
+                    if (monkey.contains("No activities")) {
+                        adb.shell("monkey -p " + entry.pkg
+                                + " -c android.intent.category.LAUNCHER 1 >/dev/null 2>&1");
+                    }
+                }
+            } catch (Exception e) {
+                ui.post(() -> toast("Não consegui abrir o " + entry.label));
             }
         });
     }
