@@ -471,7 +471,7 @@ public class MainActivity extends Activity {
         title.setPadding(0, 0, 0, 0);
         headRow.addView(title, new LinearLayout.LayoutParams(0, -2, 1f));
         appsRefreshBtn = actionButton("Atualizar", BTN);
-        press(appsRefreshBtn, () -> ensureAppsLoaded(true), false);
+        tap(appsRefreshBtn, () -> ensureAppsLoaded(true));
         LinearLayout.LayoutParams refreshLp = new LinearLayout.LayoutParams(dp(104), dp(42));
         headRow.addView(appsRefreshBtn, refreshLp);
         head.addView(headRow);
@@ -517,7 +517,7 @@ public class MainActivity extends Activity {
         discoveryStatus = text("", 13, MUTED, false);
         conn.addView(discoveryStatus);
         scanBtn = actionButton("Procurar aparelhos na rede", BTN);
-        press(scanBtn, () -> startDiscovery(false), false);
+        tap(scanBtn, () -> startDiscovery(false));
         LinearLayout.LayoutParams scanLp = new LinearLayout.LayoutParams(-1, dp(50));
         scanLp.topMargin = dp(8);
         conn.addView(scanBtn, scanLp);
@@ -540,7 +540,7 @@ public class MainActivity extends Activity {
         Button connectBtn = actionButton("Conectar", ACCENT);
         connectBtn.setBackground(gradient(ACCENT, ACCENT2, 14));
         connectBtn.setTypeface(Typeface.DEFAULT_BOLD);
-        press(connectBtn, () -> connect(), false);
+        tap(connectBtn, () -> connect());
         conn.addView(connectBtn, new LinearLayout.LayoutParams(-1, dp(54)));
         statusDetail = text("Desconectado", 13, MUTED, false);
         statusDetail.setPadding(0, dp(10), 0, 0);
@@ -732,7 +732,7 @@ public class MainActivity extends Activity {
             if (ip.equals(connectedIp) && adb.connected) {
                 b.setBackground(roundStroke(0xFF2A2140, 14, ACCENT));
             }
-            press(b, () -> connectTo(ip), false);
+            tap(b, () -> connectTo(ip));
             LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-1, dp(52));
             lp.setMargins(0, dp(4), 0, dp(4));
             devicesList.addView(b, lp);
@@ -1014,7 +1014,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams labelLp = new LinearLayout.LayoutParams(-1, -2);
         labelLp.topMargin = dp(8);
         cell.addView(label, labelLp);
-        press(cell, () -> launchApp(entry), false);
+        tap(cell, () -> launchApp(entry));
         return cell;
     }
 
@@ -1347,6 +1347,31 @@ public class MainActivity extends Activity {
         l.setGravity(Gravity.CENTER);
         l.addView(v);
         return l;
+    }
+
+    /**
+     * Toque de verdade (solta pra valer): só dispara no clique, então rolar a
+     * página por cima do item não aciona nada — a rolagem cancela o clique.
+     * Usado nos apps e nos botões das abas Apps/Mais. As teclas do controle
+     * seguem instantâneas no press() abaixo.
+     */
+    private void tap(View v, Runnable action) {
+        v.setOnClickListener(view -> {
+            vibrate();
+            action.run();
+        });
+        v.setOnTouchListener((view, event) -> {
+            switch (event.getActionMasked()) {
+                case MotionEvent.ACTION_DOWN:
+                    view.animate().scaleX(0.97f).scaleY(0.97f).setDuration(70).start();
+                    break;
+                case MotionEvent.ACTION_UP:
+                case MotionEvent.ACTION_CANCEL:
+                    view.animate().scaleX(1f).scaleY(1f).setDuration(110).start();
+                    break;
+            }
+            return false; // deixa o clique e a rolagem funcionarem normalmente
+        });
     }
 
     /** Toque com escala 0.96 + vibração curta; repete ao segurar se repeat=true. */
