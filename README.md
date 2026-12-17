@@ -148,13 +148,17 @@ na fonte. Pacote `com.lilgoat.tvaovivo`, fonte em
 [`tv-ao-vivo/`](tv-ao-vivo/), build com `tv-ao-vivo/build.sh`
 (baixa as dependências do Media3 na primeira vez).
 
-## 🎮 Lil Controller v2.5
+## 🎮 Lil Controller v2.6
 
-Controle pelo celular via ADB na **rede local**: digite o IP do
-aparelho uma vez (ele aparece no rodapé do Lil TV Lite), fica salvo e
-o app **conecta sozinho ao abrir**. Sem nenhum IP embutido. Funciona
-no projetor HY320 e em TV boxes comuns — onde o Android bloqueia o
+Controle pelo celular via ADB na **rede local**, com **descoberta
+automática**: ao abrir, ele procura os aparelhos na mesma Wi-Fi e
+**conecta sozinho** — se achar vários, conecta no último usado e lista
+os outros na aba Mais pra trocar com um toque; digitar o IP
+manualmente continua possível. Sem nenhum IP embutido. Funciona no
+projetor HY320 e em TV boxes comuns — onde o Android bloqueia o
 método antigo de envio de teclas, sobe um injetor próprio. Abas
-Controle, Mídia, Teclado e Mais (só Conexão), com feedback háptico.
+Controle, Mídia, **Apps** (todos os apps do aparelho conectado, com
+nome e ícone reais, abrindo com um toque e busca pra filtrar),
+Teclado e Mais, com feedback háptico.
 
 <!-- release v2.3.0 -->

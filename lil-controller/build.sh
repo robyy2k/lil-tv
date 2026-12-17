@@ -9,7 +9,7 @@ rm -rf app/build && mkdir -p app/build/gen app/build/classes app/build/dex
 "$BT/aapt2" compile --dir app/res -o app/build/res.zip
 "$BT/aapt2" link -o app/build/base.apk -I "$AJ" --manifest app/AndroidManifest.xml \
   --java app/build/gen --min-sdk-version 26 --target-sdk-version 34 \
-  --version-code 6 --version-name 2.1 app/build/res.zip
+  --version-code 11 --version-name 2.6 app/build/res.zip
 javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$AJ" -classpath "$BT/core-lambda-stubs.jar" -Xlint:-options \
   -d app/build/classes $(find app/src app/build/gen -name '*.java')
 "$BT/d8" --release --min-api 26 --lib "$AJ" --output app/build/dex $(find app/build/classes -name '*.class')
