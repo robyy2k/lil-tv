@@ -110,14 +110,19 @@ public class AdbClient {
 
     /** Run a shell command, return its stdout. Serialized: one stream at a time. */
     public String shell(String command) throws Exception {
+        return shell(command, 20000);
+    }
+
+    /** Same, with a longer timeout (e.g. pm install de APK grande). */
+    public String shell(String command, long timeoutMs) throws Exception {
         synchronized (ioLock) {
             if (!connected) throw new IOException("not connected");
             int localId = nextLocalId.getAndIncrement();
             send(OPEN, localId, 0, ("shell:" + command + "\0").getBytes("UTF-8"));
             StringBuilder sb = new StringBuilder();
             int remoteId = 0;
-            long deadline = System.currentTimeMillis() + 20000;
-            socket.setSoTimeout(20000);
+            long deadline = System.currentTimeMillis() + timeoutMs;
+            socket.setSoTimeout((int) Math.min(timeoutMs, Integer.MAX_VALUE));
             try {
                 while (System.currentTimeMillis() < deadline) {
                     Packet p = recv();

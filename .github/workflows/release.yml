@@ -92,11 +92,11 @@ jobs:
           JAVA_HOME="$JAVA_HOME" BUILD_TOOLS="$BT" ANDROID_JAR="$AJ" bash build.sh
           ls -lh ../lil-tv-lite/build/LilTVLite.apk build/TVAovivo.apk
 
-      - name: Publicar release v2.6.1
+      - name: Publicar release v2.7.0
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: v2.6.1
-          name: Lil TV v2.1.0 + Lil TV Lite v2.4.0 + TV ao vivo v1.2 + Lil Controller v2.6.1
+          tag_name: v2.7.0
+          name: Lil TV v2.1.0 + Lil TV Lite v2.4.0 + TV ao vivo v1.2 + Lil Controller v2.7.0
           body: |      
             **Lil TV Lite v2.4.0** — tela inicial minimalista para TV Box
             fraco (testado num Intelbras Izy Play de 1 GB de RAM): uma tela
@@ -115,7 +115,7 @@ jobs:
             fora do ar na fonte. O botão TV ao vivo do Lite só aparece com
             este app instalado.
 
-            **Lil Controller v2.6.1** — correção do toque na aba Apps: rolar a grade não abre mais app sem querer, só o clique ao soltar abre. Descoberta automática de aparelhos na rede e aba Apps (lista todos os apps do aparelho conectado, com nome e ícone reais, e abre com um toque). Controle pelo celular via ADB na rede
+            **Lil Controller v2.7.0** — nova aba Enviar: envie arquivos do celular pro projetor/TV box em alta velocidade pela rede local, sem passar pelo ADB (o gargalo que fazia instalar APK demorar), igual aos apps de transferência pra TV — vários arquivos de uma vez ou pelo Compartilhar de qualquer app, com progresso, velocidade e tempo restante, integridade conferida e APK instalando sozinho ao terminar (opcional). Descoberta automática de aparelhos na rede e aba Apps (lista todos os apps do aparelho conectado, com nome e ícone reais, e abre com um toque; rolar a grade não abre app sem querer). Controle pelo celular via ADB na rede
             local: digite o IP do aparelho uma vez, fica salvo e conecta
             sozinho ao abrir. Sem IPs embutidos. Funciona no projetor
             HY320 e em TV boxes (injetor de teclas próprio onde o Android
