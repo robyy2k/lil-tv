@@ -5,11 +5,13 @@ export JAVA_HOME=${JAVA_HOME:-$PWD/toolchain/jdk-17.0.21.1+2}
 export PATH="$JAVA_HOME/bin:$PATH"
 BT=${BUILD_TOOLS:-$PWD/toolchain/bt/android-14}
 AJ=${ANDROID_JAR:-$PWD/toolchain/plat/android-34/android.jar}
+# Receptor de arquivos embutido (RecvJar.java) é gerado por recv-helper/build.sh
+# quando Recv.java muda; o build normal usa o que já está no código.
 rm -rf app/build && mkdir -p app/build/gen app/build/classes app/build/dex
 "$BT/aapt2" compile --dir app/res -o app/build/res.zip
 "$BT/aapt2" link -o app/build/base.apk -I "$AJ" --manifest app/AndroidManifest.xml \
   --java app/build/gen --min-sdk-version 26 --target-sdk-version 34 \
-  --version-code 12 --version-name 2.6.1 app/build/res.zip
+  --version-code 13 --version-name 2.7.0 app/build/res.zip
 javac -encoding UTF-8 -source 8 -target 8 -bootclasspath "$AJ" -classpath "$BT/core-lambda-stubs.jar" -Xlint:-options \
   -d app/build/classes $(find app/src app/build/gen -name '*.java')
 "$BT/d8" --release --min-api 26 --lib "$AJ" --output app/build/dex $(find app/build/classes -name '*.class')

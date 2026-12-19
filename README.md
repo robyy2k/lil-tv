@@ -148,7 +148,7 @@ na fonte. Pacote `com.lilgoat.tvaovivo`, fonte em
 [`tv-ao-vivo/`](tv-ao-vivo/), build com `tv-ao-vivo/build.sh`
 (baixa as dependências do Media3 na primeira vez).
 
-## 🎮 Lil Controller v2.6.1
+## 🎮 Lil Controller v2.7.0
 
 Controle pelo celular via ADB na **rede local**, com **descoberta
 automática**: ao abrir, ele procura os aparelhos na mesma Wi-Fi e
@@ -159,6 +159,13 @@ projetor HY320 e em TV boxes comuns — onde o Android bloqueia o
 método antigo de envio de teclas, sobe um injetor próprio. Abas
 Controle, Mídia, **Apps** (todos os apps do aparelho conectado, com
 nome e ícone reais, abrindo com um toque e busca pra filtrar),
-Teclado e Mais, com feedback háptico.
+**Enviar**, Teclado e Mais, com feedback háptico.
+
+**Enviar arquivos em alta velocidade** (novo na v2.7.0): escolha um ou
+vários arquivos — ou compartilhe de qualquer app pra Lil Controller —
+e eles vão direto do celular pro aparelho pela rede local, sem passar
+pelo ADB (que é o gargalo), com progresso, velocidade e tempo
+restante. Cai em `Download/LilController`, com integridade conferida;
+se for APK, instala sozinho ao terminar (opcional).
 
 <!-- release v2.3.0 -->

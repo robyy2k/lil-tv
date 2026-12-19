@@ -2,6 +2,13 @@ package com.lilgoat.hy320remote;
 
 import android.app.Activity;
 import android.content.Context;
+import android.content.Intent;
+import android.content.res.ColorStateList;
+import android.database.Cursor;
+import android.net.Uri;
+import android.os.ParcelFileDescriptor;
+import android.os.PowerManager;
+import android.provider.OpenableColumns;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
@@ -21,16 +28,22 @@ import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
 import android.widget.Button;
+import android.widget.CheckBox;
 import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
+import android.widget.ProgressBar;
 import android.widget.ScrollView;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import java.io.FileInputStream;
+import java.io.FilterInputStream;
+import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
+import java.security.SecureRandom;
 import java.net.Inet4Address;
 import java.net.InetAddress;
 import java.net.InetSocketAddress;
@@ -200,6 +213,26 @@ public class MainActivity extends Activity {
     private volatile String appsLoadedForIp = "";
     private volatile boolean polling = false;
     private volatile int lastState = -1;
+    private volatile String connectedModel = "";
+
+    // ================= Enviar arquivos (alta velocidade) =================
+    private static final int REQ_PICK_FILES = 41;
+    private static class SendItem {
+        final Uri uri; final String name; final long size;
+        SendItem(Uri uri, String name, long size) { this.uri = uri; this.name = name; this.size = size; }
+    }
+    private final List<SendItem> sendItems = new ArrayList<>();
+    private LinearLayout sendList;
+    private TextView sendDest;
+    private TextView sendStatus;
+    private TextView sendLog;
+    private ProgressBar sendProgress;
+    private Button sendBtn;
+    private Button cancelSendBtn;
+    private CheckBox installApkCheck;
+    private volatile boolean sending = false;
+    private volatile FileSender currentSender = null;
+    private volatile boolean sendCancelled = false;
 
     private final List<View> tabPages = new ArrayList<>();
     private final List<LinearLayout> tabButtons = new ArrayList<>();
@@ -231,6 +264,7 @@ public class MainActivity extends Activity {
         tabPages.add(tabPage(buildControleTab()));
         tabPages.add(tabPage(buildMidiaTab()));
         tabPages.add(tabPage(buildAppsTab()));
+        tabPages.add(tabPage(buildEnviarTab()));
         tabPages.add(tabPage(buildTecladoTab()));
         tabPages.add(tabPage(buildMaisTab(ip)));
         for (View page : tabPages) content.addView(page, new FrameLayout.LayoutParams(-1, -1));
@@ -239,6 +273,7 @@ public class MainActivity extends Activity {
         setContentView(root);
         selectTab(0);
         startDiscovery(true);
+        handleShareIntent(getIntent());
     }
 
     // ================= Header =================
@@ -503,6 +538,423 @@ public class MainActivity extends Activity {
         return page;
     }
 
+    private LinearLayout buildEnviarTab() {
+        LinearLayout page = tabInner();
+
+        LinearLayout head = card();
+        head.addView(sectionTitle("Enviar arquivos pro aparelho"));
+        head.addView(text("Igual ao Files Transfer to TV, mas sem instalar nada no projetor: "
+                + "escolhe os arquivos aqui e eles vão direto pela rede Wi-Fi, em alta "
+                + "velocidade, pra pasta Download/LilController do aparelho. APK pode "
+                + "instalar sozinho ao terminar.", 13, MUTED, false));
+        sendDest = text("Destino: nenhum aparelho conectado ainda.", 13, AMBER, true);
+        sendDest.setPadding(0, dp(8), 0, 0);
+        head.addView(sendDest);
+        Button pick = actionButton("Escolher arquivos", ACCENT);
+        pick.setBackground(gradient(ACCENT, ACCENT2, 14));
+        pick.setTypeface(Typeface.DEFAULT_BOLD);
+        tap(pick, () -> pickFiles());
+        LinearLayout.LayoutParams pickLp = new LinearLayout.LayoutParams(-1, dp(54));
+        pickLp.topMargin = dp(10);
+        head.addView(pick, pickLp);
+        head.addView(text("Também dá pra mandar de outro app: Compartilhar → Lil Controller.", 12, MUTED, false));
+        page.addView(head);
+
+        LinearLayout queue = card();
+        queue.addView(sectionTitle("Na fila"));
+        sendList = new LinearLayout(this);
+        sendList.setOrientation(LinearLayout.VERTICAL);
+        queue.addView(sendList);
+        installApkCheck = new CheckBox(this);
+        installApkCheck.setText("Instalar APK no aparelho depois de enviar");
+        installApkCheck.setTextColor(TEXT);
+        installApkCheck.setTextSize(14);
+        installApkCheck.setChecked(true);
+        installApkCheck.setButtonTintList(ColorStateList.valueOf(ACCENT));
+        LinearLayout.LayoutParams checkLp = new LinearLayout.LayoutParams(-1, -2);
+        checkLp.topMargin = dp(8);
+        queue.addView(installApkCheck, checkLp);
+        page.addView(queue);
+
+        LinearLayout sendCard = card();
+        sendBtn = actionButton("Enviar agora", ACCENT);
+        sendBtn.setBackground(gradient(ACCENT, ACCENT2, 14));
+        sendBtn.setTypeface(Typeface.DEFAULT_BOLD);
+        tap(sendBtn, () -> sendFiles());
+        sendCard.addView(sendBtn, new LinearLayout.LayoutParams(-1, dp(56)));
+        cancelSendBtn = actionButton("Cancelar envio", BTN);
+        tap(cancelSendBtn, () -> {
+            sendCancelled = true;
+            FileSender fs = currentSender;
+            if (fs != null) fs.cancel();
+            if (sendStatus != null) sendStatus.setText("Cancelando...");
+        });
+        LinearLayout.LayoutParams cancelLp = new LinearLayout.LayoutParams(-1, dp(48));
+        cancelLp.topMargin = dp(8);
+        cancelSendBtn.setLayoutParams(cancelLp);
+        cancelSendBtn.setVisibility(View.GONE);
+        sendCard.addView(cancelSendBtn);
+        sendProgress = new ProgressBar(this, null, android.R.attr.progressBarStyleHorizontal);
+        sendProgress.setMax(1000);
+        sendProgress.setProgress(0);
+        sendProgress.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        sendProgress.setProgressBackgroundTintList(ColorStateList.valueOf(BTN));
+        LinearLayout.LayoutParams progLp = new LinearLayout.LayoutParams(-1, dp(10));
+        progLp.topMargin = dp(12);
+        sendCard.addView(sendProgress, progLp);
+        sendStatus = text("Escolhe os arquivos e toca em Enviar agora.", 13, MUTED, false);
+        sendStatus.setPadding(0, dp(8), 0, 0);
+        sendCard.addView(sendStatus);
+        sendLog = text("", 13, MUTED, false);
+        sendCard.addView(sendLog);
+        page.addView(sendCard);
+
+        renderSendItems();
+        return page;
+    }
+
+    private void renderSendItems() {
+        if (sendList == null) return;
+        sendList.removeAllViews();
+        if (sendItems.isEmpty()) {
+            sendList.addView(text("Nenhum arquivo escolhido ainda.", 13, MUTED, false));
+            return;
+        }
+        long total = 0;
+        for (final SendItem item : new ArrayList<>(sendItems)) {
+            total += Math.max(0, item.size);
+            LinearLayout rowItem = row();
+            rowItem.setGravity(Gravity.CENTER_VERTICAL);
+            rowItem.setBackground(roundStroke(BTN, 14, BORDER));
+            rowItem.setPadding(dp(12), dp(8), dp(8), dp(8));
+            LinearLayout texts = new LinearLayout(this);
+            texts.setOrientation(LinearLayout.VERTICAL);
+            TextView name = text(item.name, 14, TEXT, true);
+            name.setSingleLine(true);
+            name.setEllipsize(TextUtils.TruncateAt.MIDDLE);
+            texts.addView(name);
+            texts.addView(text(item.size >= 0 ? fmtBytes(item.size) : "tamanho desconhecido", 12, MUTED, false));
+            rowItem.addView(texts, new LinearLayout.LayoutParams(0, -2, 1f));
+            Button remove = actionButton("✕", BTN);
+            remove.setTextSize(14);
+            tap(remove, () -> {
+                if (sending) { toast("Espera o envio terminar"); return; }
+                sendItems.remove(item);
+                renderSendItems();
+            });
+            rowItem.addView(remove, new LinearLayout.LayoutParams(dp(44), dp(44)));
+            LinearLayout.LayoutParams itemLp = new LinearLayout.LayoutParams(-1, -2);
+            itemLp.setMargins(0, dp(4), 0, dp(4));
+            sendList.addView(rowItem, itemLp);
+        }
+        TextView totalText = text(sendItems.size() + (sendItems.size() == 1 ? " arquivo · " : " arquivos · ")
+                + fmtBytes(total) + " no total", 13, MUTED, true);
+        totalText.setPadding(0, dp(8), 0, 0);
+        sendList.addView(totalText);
+    }
+
+    private void pickFiles() {
+        Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        intent.addCategory(Intent.CATEGORY_OPENABLE);
+        intent.setType("*/*");
+        intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true);
+        intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        try {
+            startActivityForResult(intent, REQ_PICK_FILES);
+        } catch (Exception e) {
+            toast("Não achei um seletor de arquivos neste celular");
+        }
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQ_PICK_FILES || resultCode != RESULT_OK || data == null) return;
+        int added = 0;
+        if (data.getClipData() != null) {
+            for (int i = 0; i < data.getClipData().getItemCount(); i++) {
+                if (addSendUri(data.getClipData().getItemAt(i).getUri())) added++;
+            }
+        } else if (data.getData() != null) {
+            if (addSendUri(data.getData())) added++;
+        }
+        if (added > 0) {
+            renderSendItems();
+            selectTab(3);
+        }
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleShareIntent(intent);
+    }
+
+    /** Compartilhar de outro app (arquivo/APK) cai direto na fila da aba Enviar. */
+    private void handleShareIntent(Intent intent) {
+        if (intent == null) return;
+        String action = intent.getAction();
+        int added = 0;
+        try {
+            if (Intent.ACTION_SEND.equals(action)) {
+                Uri uri = intent.getParcelableExtra(Intent.EXTRA_STREAM);
+                if (uri != null && addSendUri(uri)) added++;
+            } else if (Intent.ACTION_SEND_MULTIPLE.equals(action)) {
+                ArrayList<Uri> uris = intent.getParcelableArrayListExtra(Intent.EXTRA_STREAM);
+                if (uris != null) for (Uri uri : uris) if (addSendUri(uri)) added++;
+            }
+        } catch (Exception ignored) {}
+        if (added > 0) {
+            renderSendItems();
+            selectTab(3);
+            toast(added == 1 ? "Arquivo na fila — toca em Enviar agora"
+                    : added + " arquivos na fila — toca em Enviar agora");
+        }
+    }
+
+    private boolean addSendUri(Uri uri) {
+        if (uri == null) return false;
+        try {
+            getContentResolver().takePersistableUriPermission(uri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION);
+        } catch (Exception ignored) {}
+        String name = null;
+        long size = -1;
+        Cursor c = null;
+        try {
+            c = getContentResolver().query(uri,
+                    new String[]{OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE}, null, null, null);
+            if (c != null && c.moveToFirst()) {
+                int ni = c.getColumnIndex(OpenableColumns.DISPLAY_NAME);
+                int si = c.getColumnIndex(OpenableColumns.SIZE);
+                if (ni >= 0 && !c.isNull(ni)) name = c.getString(ni);
+                if (si >= 0 && !c.isNull(si)) size = c.getLong(si);
+            }
+        } catch (Exception ignored) {
+        } finally {
+            if (c != null) c.close();
+        }
+        if (name == null || name.trim().isEmpty()) {
+            String seg = uri.getLastPathSegment();
+            name = seg == null ? "arquivo" : seg.substring(seg.lastIndexOf('/') + 1);
+        }
+        if (size < 0) {
+            try {
+                ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r");
+                if (pfd != null) { size = pfd.getStatSize(); pfd.close(); }
+            } catch (Exception ignored) {}
+        }
+        for (SendItem existing : sendItems) {
+            if (existing.uri.equals(uri)) return false;
+        }
+        sendItems.add(new SendItem(uri, name.trim(), size));
+        return true;
+    }
+
+    private FileSender.ChunkSource chunkSource(final Uri uri) {
+        return offset -> {
+            try {
+                final ParcelFileDescriptor pfd = getContentResolver().openFileDescriptor(uri, "r");
+                if (pfd != null) {
+                    FileInputStream in = new FileInputStream(pfd.getFileDescriptor());
+                    in.getChannel().position(offset);
+                    return new FilterInputStream(in) {
+                        @Override public void close() throws IOException {
+                            try { super.close(); } finally { pfd.close(); }
+                        }
+                    };
+                }
+            } catch (Exception ignored) {}
+            InputStream in = getContentResolver().openInputStream(uri);
+            if (in == null) throw new IOException("não consegui abrir o arquivo");
+            long left = offset;
+            while (left > 0) {
+                long skipped = in.skip(left);
+                if (skipped <= 0) {
+                    if (in.read() < 0) break;
+                    skipped = 1;
+                }
+                left -= skipped;
+            }
+            return in;
+        };
+    }
+
+    private void updateSendDest() {
+        if (sendDest == null) return;
+        if (adb.connected && !connectedIp.isEmpty()) {
+            sendDest.setText("Destino: " + (connectedModel.isEmpty() ? "aparelho" : connectedModel)
+                    + " · " + connectedIp + " → Download/LilController");
+            sendDest.setTextColor(GREEN);
+        } else {
+            sendDest.setText("Destino: nenhum aparelho conectado ainda — ele é achado sozinho na rede, ou digita o IP na aba Mais.");
+            sendDest.setTextColor(AMBER);
+        }
+    }
+
+    private void sendFiles() {
+        if (sending) return;
+        if (!adb.connected || connectedIp.isEmpty()) {
+            toast("Conecta num aparelho primeiro");
+            selectTab(5);
+            return;
+        }
+        if (sendItems.isEmpty()) { toast("Escolhe pelo menos um arquivo"); return; }
+        for (SendItem item : sendItems) {
+            if (item.size < 0) { toast("Não consegui saber o tamanho de " + item.name); return; }
+        }
+        final List<SendItem> queue = new ArrayList<>(sendItems);
+        final String ip = connectedIp;
+        final boolean installApk = installApkCheck != null && installApkCheck.isChecked();
+        sending = true;
+        sendCancelled = false;
+        sendBtn.setText("Enviando...");
+        cancelSendBtn.setVisibility(View.VISIBLE);
+        sendProgress.setProgress(0);
+        sendLog.setText("");
+        polling = false; // libera o canal ADB pra subir o receptor e instalar
+        io.execute(() -> {
+            PowerManager.WakeLock wake = null;
+            WifiManager.WifiLock wifiLock = null;
+            try {
+                try {
+                    PowerManager pm = (PowerManager) getSystemService(Context.POWER_SERVICE);
+                    wake = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "lilcontroller:enviar");
+                    wake.acquire(30 * 60 * 1000L);
+                    WifiManager wm = (WifiManager) getApplicationContext()
+                            .getSystemService(Context.WIFI_SERVICE);
+                    if (wm != null) {
+                        wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "lilcontroller:enviar");
+                        wifiLock.acquire();
+                    }
+                } catch (Exception ignored) {}
+
+                String token = randomToken();
+                ui.post(() -> sendStatus.setText("Preparando o aparelho pra receber..."));
+                startReceiver(token);
+
+                long totalAll = 0;
+                for (SendItem item : queue) totalAll += Math.max(0, item.size);
+                final long totalBytes = totalAll;
+                long baseSent = 0;
+                for (final SendItem item : queue) {
+                    if (sendCancelled) throw new IOException("cancelado");
+                    final long base = baseSent;
+                    ui.post(() -> sendStatus.setText("Preparando " + item.name + "..."));
+                    FileSender.ChunkSource source = chunkSource(item.uri);
+                    String md5 = FileSender.md5Hex(source);
+                    final long startMs = System.currentTimeMillis();
+                    final long[] lastUi = {0};
+                    FileSender sender = new FileSender(ip, token);
+                    currentSender = sender;
+                    String path = sender.send(item.name, Math.max(0, item.size), md5, source,
+                            (sent, total) -> {
+                                long now = System.currentTimeMillis();
+                                if (now - lastUi[0] < 250 && sent < total) return;
+                                lastUi[0] = now;
+                                double secs = Math.max(0.1, (now - startMs) / 1000.0);
+                                double speed = sent / secs;
+                                long eta = speed > 0 ? (long) ((total - sent) / speed) : 0;
+                                int pct = totalBytes > 0
+                                        ? (int) ((base + sent) * 1000 / totalBytes) : 0;
+                                ui.post(() -> {
+                                    sendProgress.setProgress(pct);
+                                    sendStatus.setText("Enviando " + item.name + " · "
+                                            + (total > 0 ? (sent * 100 / total) : 100) + "% · "
+                                            + fmtBytes(sent) + " de " + fmtBytes(total) + " · "
+                                            + fmtBytes((long) speed) + "/s"
+                                            + (eta > 0 ? " · faltam ~" + eta + "s" : ""));
+                                });
+                            });
+                    currentSender = null;
+                    baseSent += Math.max(0, item.size);
+                    ui.post(() -> {
+                        sendItems.remove(item);
+                        renderSendItems();
+                        appendSendLog("✓ " + item.name + " → " + path);
+                    });
+                    if (installApk && item.name.toLowerCase(Locale.US).endsWith(".apk")) {
+                        ui.post(() -> sendStatus.setText("Instalando " + item.name + " no aparelho..."));
+                        String out = adb.shell("pm install -r '" + path.replace("'", "'\\''") + "' 2>&1", 180000);
+                        if (out.contains("Success")) {
+                            ui.post(() -> appendSendLog("✓ " + item.name + " instalado no aparelho"));
+                        } else {
+                            final String detail = out.trim();
+                            ui.post(() -> appendSendLog("✕ Não instalou " + item.name
+                                    + (detail.isEmpty() ? "" : ": " + detail)));
+                        }
+                    }
+                }
+                ui.post(() -> {
+                    sendProgress.setProgress(1000);
+                    sendStatus.setText("Pronto! Arquivo(s) no aparelho, em Download/LilController.");
+                });
+            } catch (Exception e) {
+                final String msg = e.getMessage() == null ? "erro desconhecido" : e.getMessage();
+                ui.post(() -> sendStatus.setText("cancelado".equals(msg)
+                        ? "Envio cancelado." : "Não deu pra enviar: " + msg));
+            } finally {
+                currentSender = null;
+                sending = false;
+                try { if (wake != null && wake.isHeld()) wake.release(); } catch (Exception ignored) {}
+                try { if (wifiLock != null && wifiLock.isHeld()) wifiLock.release(); } catch (Exception ignored) {}
+                ui.post(() -> {
+                    sendBtn.setText("Enviar agora");
+                    cancelSendBtn.setVisibility(View.GONE);
+                });
+                if (adb.connected) startPolling();
+            }
+        });
+    }
+
+    private void appendSendLog(String line) {
+        if (sendLog == null) return;
+        String current = sendLog.getText().toString();
+        sendLog.setText(current.isEmpty() ? line : current + "\n" + line);
+    }
+
+    /**
+     * Sobe o receptor no aparelho pelo ADB (só 5 KB, uma vez) e deixa ele
+     * escutando na porta do FileSender. Os bytes do arquivo NÃO passam
+     * pelo ADB — vão direto do celular pro aparelho pela rede.
+     */
+    private void startReceiver(String token) throws Exception {
+        String have = adb.shell("md5sum /data/local/tmp/lilrecv.jar 2>/dev/null");
+        if (!have.contains(RecvJar.MD5)) {
+            adb.shell("echo " + RecvJar.B64 + " | base64 -d > /data/local/tmp/lilrecv.jar");
+        }
+        adb.shell("kill $(cat /data/local/tmp/lilrecv.pid 2>/dev/null) 2>/dev/null; sleep 1; "
+                + "rm -f /data/local/tmp/lilrecv.log; "
+                + "nohup app_process -cp /data/local/tmp/lilrecv.jar / Recv " + token + " "
+                + FileSender.PORT + " /sdcard/Download/LilController "
+                + "> /data/local/tmp/lilrecv.log 2>&1 & echo $! > /data/local/tmp/lilrecv.pid");
+        long deadline = System.currentTimeMillis() + 10000;
+        while (System.currentTimeMillis() < deadline) {
+            String log = adb.shell("cat /data/local/tmp/lilrecv.log 2>/dev/null");
+            if (log.contains("READY")) return;
+            Thread.sleep(300);
+        }
+        throw new IOException("o aparelho não abriu a porta de recebimento — confere se ele tá ligado e na mesma rede Wi-Fi");
+    }
+
+    private static String randomToken() {
+        byte[] bytes = new byte[12];
+        new SecureRandom().nextBytes(bytes);
+        StringBuilder sb = new StringBuilder();
+        for (byte b : bytes) sb.append(String.format(Locale.US, "%02x", b & 0xff));
+        return sb.toString();
+    }
+
+    private static String fmtBytes(long bytes) {
+        if (bytes < 1024) return bytes + " B";
+        if (bytes < 1024 * 1024) return String.format(Locale.US, "%.0f KB", bytes / 1024.0);
+        if (bytes < 1024L * 1024 * 1024) return String.format(Locale.US, "%.1f MB", bytes / 1048576.0);
+        return String.format(Locale.US, "%.2f GB", bytes / 1073741824.0);
+    }
+
+
     private LinearLayout buildMaisTab(String ip) {
         LinearLayout page = tabInner();
 
@@ -559,9 +1011,9 @@ public class MainActivity extends Activity {
         navLp.topMargin = dp(10);
         nav.setLayoutParams(navLp);
 
-        String[] icons = {"✦", "♫", "▦", "⌨", "•••"};
-        String[] labels = {"Controle", "Mídia", "Apps", "Teclado", "Mais"};
-        for (int i = 0; i < 5; i++) {
+        String[] icons = {"✦", "♫", "▦", "⇪", "⌨", "•••"};
+        String[] labels = {"Controle", "Mídia", "Apps", "Enviar", "Teclado", "Mais"};
+        for (int i = 0; i < 6; i++) {
             final int index = i;
             LinearLayout tab = new LinearLayout(this);
             tab.setOrientation(LinearLayout.VERTICAL);
@@ -571,7 +1023,7 @@ public class MainActivity extends Activity {
             icon.setGravity(Gravity.CENTER);
             icon.setPadding(0, 0, 0, 0);
             tab.addView(icon);
-            TextView label = text(labels[i], 11, MUTED, true);
+            TextView label = text(labels[i], 10, MUTED, true);
             label.setGravity(Gravity.CENTER);
             label.setPadding(0, dp(2), 0, dp(4));
             tab.addView(label);
@@ -600,6 +1052,7 @@ public class MainActivity extends Activity {
         }
         vibrate();
         if (index == 2) ensureAppsLoaded(false);
+        if (index == 3) updateSendDest();
     }
 
     @Override
@@ -630,6 +1083,7 @@ public class MainActivity extends Activity {
                 adb.connect(ip, 5555);
                 String[] props = adb.shell("getprop ro.product.model; getprop persist.sys.locale").trim().split("\n");
                 String model = props.length > 0 ? props[0].trim() : "Aparelho";
+                connectedModel = model;
                 connectedIp = ip;
                 connectedLocale = props.length > 1 ? props[1].trim() : "";
                 getSharedPreferences("remote", MODE_PRIVATE).edit()
@@ -662,6 +1116,7 @@ public class MainActivity extends Activity {
                 }
                 ui.post(() -> {
                     setStatus("Conectado (" + model + ") via " + ip);
+                    updateSendDest();
                     if (currentTab == 2) ensureAppsLoaded(false);
                     else if (appsStatus != null) appsStatus.setText("Toca na aba Apps pra ver os apps do " + model + ".");
                 });
@@ -709,7 +1164,7 @@ public class MainActivity extends Activity {
                             "Achei " + found.size() + " aparelhos na rede. Toca em um pra conectar:");
                     if (!adb.connected) {
                         setStatus("Achei " + found.size() + " aparelhos — escolhe um na aba Mais");
-                        if (auto) selectTab(4);
+                        if (auto) selectTab(5);
                     }
                 }
             });
