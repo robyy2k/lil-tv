@@ -146,12 +146,38 @@ public class AdbClient {
 
     /** Persistent stream (e.g. shell:cat > /dev/input/event6). Writes are fire-and-forget. */
     public static class RawStream {
+        public interface LineListener { void onLine(String line); }
         private final AdbClient client;
         private final int localId;
         private volatile int remoteId = 0;
+        public volatile boolean closed = false;
+        private final StringBuilder output = new StringBuilder();
+        private LineListener listener;
+        private int deliveredUpTo = 0;
         private RawStream(AdbClient c, int localId) { client = c; this.localId = localId; }
         public void write(byte[] data) throws IOException {
+            if (closed) throw new IOException("stream fechado");
             client.send(WRTE, localId, remoteId, data);
+        }
+        /** Recebe as linhas que o processo do outro lado imprime (ex.: modo mouse). */
+        public synchronized void setLineListener(LineListener l) {
+            listener = l;
+            deliverLines();
+        }
+        synchronized void appendOutput(byte[] data) {
+            try {
+                output.append(new String(data, "UTF-8"));
+                deliverLines();
+            } catch (Exception ignored) {}
+        }
+        private void deliverLines() {
+            if (listener == null) return;
+            int nl;
+            while ((nl = output.indexOf("\n", deliveredUpTo)) >= 0) {
+                String line = output.substring(deliveredUpTo, nl).trim();
+                deliveredUpTo = nl + 1;
+                if (!line.isEmpty()) listener.onLine(line);
+            }
         }
     }
 
@@ -165,10 +191,13 @@ public class AdbClient {
                     Packet p = recv();
                     if (p.arg1 != localId) continue;
                     if (p.cmd == OKAY) stream.remoteId = p.arg0;
-                    else if (p.cmd == WRTE) send(OKAY, localId, p.arg0, null);
-                    else if (p.cmd == CLSE) { send(CLSE, localId, p.arg0, null); break; }
+                    else if (p.cmd == WRTE) { stream.appendOutput(p.data); send(OKAY, localId, p.arg0, null); }
+                    else if (p.cmd == CLSE) { stream.closed = true; send(CLSE, localId, p.arg0, null); break; }
                 }
-            } catch (Exception ignored) {}
+            } catch (Exception ignored) {
+            } finally {
+                stream.closed = true;
+            }
         });
         reader.setDaemon(true);
         reader.start();
