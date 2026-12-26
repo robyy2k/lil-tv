@@ -53,7 +53,7 @@ a identidade de cada app continua reconhecível.
 
 ## 🎮 Lil Controller
 
-Controle remoto do projetor pelo celular: D-pad, mídia, teclado e atalhos,
+Controle remoto do projetor pelo celular: D-pad, modo mouse (touchpad), mídia, teclado e atalhos,
 conectando via ADB na rede local/Tailscale. É o antigo "Controle HY320",
 renomeado e com logo própria.
 

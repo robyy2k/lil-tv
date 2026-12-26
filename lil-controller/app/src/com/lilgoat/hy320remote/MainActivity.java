@@ -12,6 +12,8 @@ import android.provider.OpenableColumns;
 import android.content.SharedPreferences;
 import android.graphics.Bitmap;
 import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Paint;
 import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.os.Bundle;
@@ -35,6 +37,7 @@ import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
 import android.widget.ScrollView;
+import android.widget.SeekBar;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -83,6 +86,7 @@ public class MainActivity extends Activity {
 
     private AdbClient adb;
     private AdbClient adbRaw;
+    private AdbClient adbMouse;
     private volatile AdbClient.RawStream rawStream;
     private volatile boolean injectorMode = false;
 
@@ -241,11 +245,44 @@ public class MainActivity extends Activity {
     private final List<View> tabIndicators = new ArrayList<>();
     private int currentTab = 0;
 
+    // ================= Modo mouse =================
+    // Índices das abas: 0 Controle, 1 Mouse, 2 Mídia, 3 Apps, 4 Enviar, 5 Teclado, 6 Mais.
+    private static final int TAB_MOUSE = 1;
+    private volatile AdbClient.RawStream mouseStream;
+    private volatile boolean mouseStarting = false;
+    private volatile int mouseMode = 0; // 0 = não sei ainda, 1 = cursor de verdade, 2 = modo reserva
+    private TextView mouseStatus;
+    private Button mouseHoldBtn;
+    private float mouseSens = 1.6f;
+    private boolean mouseHold = false;          // botão "Segurar" ligado
+    private boolean mouseGestureHeld = false;   // dedo segurando (toque longo)
+    private final ExecutorService mouseIo = Executors.newSingleThreadExecutor();
+    private double pendingDx = 0, pendingDy = 0, pendingWheel = 0;
+    private boolean mouseFlushScheduled = false;
+    private final List<String> pendingMouseCmds = new ArrayList<>();
+    private long mouseDownAt = 0, mouseTwoDownAt = 0;
+    private float mouseLastX = 0, mouseLastY = 0, mouseCentroidY = 0, mouseMoved = 0, mouseTwoMoved = 0;
+    private boolean mouseTwoFingers = false, mouseLongFired = false;
+    private final Handler mouseHandler = new Handler(Looper.getMainLooper());
+    private final Runnable mouseLongPress = () -> {
+        // Segurar o dedo parado aperta o clique: aí é só arrastar e soltar.
+        if (mouseHold || mouseTwoFingers) return;
+        mouseLongFired = true;
+        mouseGestureHeld = true;
+        vibrate();
+        mouseCommand("D");
+        if (mouseStatus != null) {
+            mouseStatus.setText("Clique segurado — arrasta pra mover e solta o dedo pra largar.");
+        }
+    };
+
     @Override
     protected void onCreate(Bundle saved) {
         super.onCreate(saved);
         adb = new AdbClient(this);
         adbRaw = new AdbClient(this);
+        adbMouse = new AdbClient(this);
+        mouseSens = getSharedPreferences("remote", MODE_PRIVATE).getFloat("mouse_sens", 1.6f);
         SharedPreferences prefs = getSharedPreferences("remote", MODE_PRIVATE);
         String ip = prefs.getString("ip", "");
 
@@ -262,6 +299,7 @@ public class MainActivity extends Activity {
         root.addView(content, contentLp);
 
         tabPages.add(tabPage(buildControleTab()));
+        tabPages.add(buildMouseTab()); // sem rolagem: a área é o touchpad
         tabPages.add(tabPage(buildMidiaTab()));
         tabPages.add(tabPage(buildAppsTab()));
         tabPages.add(tabPage(buildEnviarTab()));
@@ -389,6 +427,451 @@ public class MainActivity extends Activity {
         main.addView(buttonRow(new String[]{"Canal −", "⏻ Power", "Canal +"}, new int[]{167, 26, 166}));
         page.addView(main);
         return page;
+    }
+
+    // ================= Aba Mouse (touchpad) =================
+    private LinearLayout buildMouseTab() {
+        LinearLayout page = tabInner();
+        page.setPadding(dp(2), dp(2), dp(2), dp(6));
+
+        LinearLayout head = card();
+        head.addView(sectionTitle("Mouse"));
+        mouseStatus = text("Arrasta o dedo na área abaixo pra mover o cursor no aparelho.",
+                13, MUTED, false);
+        head.addView(mouseStatus);
+        head.addView(text("Toque = clique · segura o dedo e arrasta = arrastar · "
+                + "dois dedos arrastando = rolar a tela · toque com dois dedos = clique direito",
+                12, MUTED, false));
+        page.addView(head);
+
+        final TouchpadView pad = new TouchpadView();
+        pad.setBackground(gradient(0xFF2A2140, 0xFF14101F, 26));
+        pad.setElevation(dp(6));
+        pad.setContentDescription("Área do mouse: arrasta o dedo pra mover o cursor, toca pra clicar");
+        LinearLayout.LayoutParams padLp = new LinearLayout.LayoutParams(-1, 0, 1f);
+        padLp.topMargin = dp(12);
+        padLp.bottomMargin = dp(4);
+        page.addView(pad, padLp);
+        pad.setOnTouchListener((view, event) -> onMouseTouch(pad, event));
+
+        LinearLayout row1 = row();
+        Button click = actionButton("Clique", ACCENT);
+        click.setBackground(gradient(ACCENT, ACCENT2, 14));
+        click.setTypeface(Typeface.DEFAULT_BOLD);
+        press(click, () -> mouseClick(), false);
+        row1.addView(click, weightedBtn());
+        Button right = actionButton("Clique direito", BTN);
+        press(right, () -> mouseCommand("R"), false);
+        row1.addView(right, weightedBtn());
+        page.addView(row1);
+
+        LinearLayout row2 = row();
+        mouseHoldBtn = actionButton("Segurar pra arrastar", BTN);
+        tap(mouseHoldBtn, () -> toggleMouseHold());
+        row2.addView(mouseHoldBtn, weightedBtn());
+        Button back = actionButton("↩ Voltar", BTN);
+        press(back, () -> key(4), false);
+        row2.addView(back, weightedBtn());
+        page.addView(row2);
+
+        LinearLayout sensCard = card();
+        final TextView sensLabel = text("", 13, MUTED, true);
+        sensCard.addView(sensLabel);
+        SeekBar sens = new SeekBar(this);
+        sens.setMax(100);
+        sens.setProgress(Math.round((mouseSens - 0.5f) / 0.03f));
+        sens.setProgressTintList(ColorStateList.valueOf(ACCENT));
+        sens.setThumbTintList(ColorStateList.valueOf(ACCENT2));
+        updateSensLabel(sensLabel);
+        sens.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override public void onProgressChanged(SeekBar bar, int progress, boolean fromUser) {
+                mouseSens = 0.5f + progress * 0.03f;
+                updateSensLabel(sensLabel);
+                if (fromUser) {
+                    getSharedPreferences("remote", MODE_PRIVATE).edit()
+                            .putFloat("mouse_sens", mouseSens).apply();
+                }
+            }
+            @Override public void onStartTrackingTouch(SeekBar bar) {}
+            @Override public void onStopTrackingTouch(SeekBar bar) {}
+        });
+        sensCard.addView(sens, new LinearLayout.LayoutParams(-1, dp(40)));
+        page.addView(sensCard);
+        return page;
+    }
+
+    private void updateSensLabel(TextView label) {
+        label.setText("Velocidade do cursor: "
+                + String.format(Locale.US, "%.1fx", mouseSens)
+                + (mouseSens < 1.1f ? " (devagar)" : mouseSens > 2.4f ? " (rápida)" : ""));
+    }
+
+    /** Área grande do touchpad, com pontinhos e o dedo marcado onde tá tocando. */
+    private class TouchpadView extends View {
+        private final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+        private float fingerX = -1, fingerY = -1;
+        private boolean active = false, twoFingers = false;
+
+        TouchpadView() { super(MainActivity.this); }
+
+        void setFinger(float x, float y, boolean isActive, boolean two) {
+            fingerX = x; fingerY = y; active = isActive; twoFingers = two;
+            invalidate();
+        }
+
+        @Override protected void onDraw(Canvas canvas) {
+            super.onDraw(canvas);
+            int w = getWidth(), h = getHeight();
+            paint.setStyle(Paint.Style.FILL);
+            paint.setColor(0x33FFFFFF);
+            int step = dp(30);
+            for (int gx = step; gx < w; gx += step) {
+                for (int gy = step; gy < h; gy += step) {
+                    canvas.drawCircle(gx, gy, dp(2), paint);
+                }
+            }
+            paint.setColor(0x55C4B5FD);
+            paint.setTextAlign(Paint.Align.CENTER);
+            paint.setTextSize(dp(64));
+            paint.setTypeface(Typeface.DEFAULT_BOLD);
+            canvas.drawText("↖", w / 2f, h / 2f + dp(22), paint);
+            if (active && fingerX >= 0) {
+                paint.setStyle(Paint.Style.STROKE);
+                paint.setStrokeWidth(dp(3));
+                paint.setColor(twoFingers ? ACCENT2 : ACCENT);
+                canvas.drawCircle(fingerX, fingerY, dp(34), paint);
+                paint.setStyle(Paint.Style.FILL);
+                paint.setColor(0x88FFFFFF);
+                canvas.drawCircle(fingerX, fingerY, dp(6), paint);
+            }
+        }
+    }
+
+    private boolean onMouseTouch(TouchpadView pad, MotionEvent event) {
+        long now = System.currentTimeMillis();
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                if (pad.getParent() != null) {
+                    pad.getParent().requestDisallowInterceptTouchEvent(true);
+                }
+                ensureMouse();
+                mouseDownAt = now;
+                mouseLastX = event.getX();
+                mouseLastY = event.getY();
+                mouseMoved = 0;
+                mouseTwoFingers = false;
+                mouseLongFired = false;
+                mouseHandler.removeCallbacks(mouseLongPress);
+                mouseHandler.postDelayed(mouseLongPress, 450);
+                pad.setFinger(event.getX(), event.getY(), true, false);
+                return true;
+            case MotionEvent.ACTION_POINTER_DOWN:
+                mouseHandler.removeCallbacks(mouseLongPress);
+                if (mouseGestureHeld) {
+                    mouseGestureHeld = false;
+                    mouseLongFired = false;
+                    mouseCommand("U");
+                }
+                mouseTwoFingers = true;
+                mouseTwoDownAt = now;
+                mouseTwoMoved = 0;
+                mouseCentroidY = centroidY(event);
+                pad.setFinger(event.getX(0), event.getY(0), true, true);
+                return true;
+            case MotionEvent.ACTION_MOVE:
+                if (event.getPointerCount() >= 2) {
+                    float cy = centroidY(event);
+                    float dy = cy - mouseCentroidY;
+                    mouseCentroidY = cy;
+                    mouseTwoMoved += Math.abs(dy);
+                    synchronized (pendingMouseCmds) {
+                        pendingWheel += dy * mouseSens / 30.0;
+                    }
+                    scheduleMouseFlush();
+                    pad.setFinger(event.getX(0), event.getY(0), true, true);
+                } else {
+                    float dx = event.getX() - mouseLastX;
+                    float dy = event.getY() - mouseLastY;
+                    mouseLastX = event.getX();
+                    mouseLastY = event.getY();
+                    mouseMoved += Math.abs(dx) + Math.abs(dy);
+                    if (mouseMoved > dp(14) && !mouseLongFired) {
+                        mouseHandler.removeCallbacks(mouseLongPress);
+                    }
+                    synchronized (pendingMouseCmds) {
+                        pendingDx += dx * mouseSens;
+                        pendingDy += dy * mouseSens;
+                    }
+                    scheduleMouseFlush();
+                    pad.setFinger(event.getX(), event.getY(), true, false);
+                }
+                return true;
+            case MotionEvent.ACTION_POINTER_UP:
+                if (mouseTwoFingers && now - mouseTwoDownAt < 300 && mouseTwoMoved < dp(16)) {
+                    vibrate();
+                    mouseCommand("R"); // toque com dois dedos = clique direito
+                    mouseTwoFingers = false;
+                    mouseDownAt = 0; // o dedo que sobrou não vira clique ao soltar
+                }
+                // O dedo que fica continua de onde está, sem pular o cursor.
+                int remaining = event.getActionIndex() == 0 ? 1 : 0;
+                if (remaining < event.getPointerCount()) {
+                    mouseLastX = event.getX(remaining);
+                    mouseLastY = event.getY(remaining);
+                }
+                return true;
+            case MotionEvent.ACTION_UP:
+                mouseHandler.removeCallbacks(mouseLongPress);
+                pad.setFinger(-1, -1, false, false);
+                if (mouseLongFired) {
+                    mouseLongFired = false;
+                    mouseGestureHeld = false;
+                    mouseCommand("U");
+                    setMouseStatusReady();
+                } else if (!mouseTwoFingers && mouseDownAt > 0
+                        && now - mouseDownAt < 300 && mouseMoved < dp(14)) {
+                    vibrateTick();
+                    mouseClick();
+                }
+                mouseTwoFingers = false;
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                mouseHandler.removeCallbacks(mouseLongPress);
+                pad.setFinger(-1, -1, false, false);
+                if (mouseGestureHeld) {
+                    mouseGestureHeld = false;
+                    mouseLongFired = false;
+                    mouseCommand("U");
+                }
+                mouseTwoFingers = false;
+                return true;
+            default:
+                return true;
+        }
+    }
+
+    private float centroidY(MotionEvent event) {
+        float sum = 0;
+        for (int i = 0; i < event.getPointerCount(); i++) sum += event.getY(i);
+        return sum / event.getPointerCount();
+    }
+
+    private void mouseClick() {
+        mouseCommand("D");
+        mouseCommand("U");
+    }
+
+    private void toggleMouseHold() {
+        mouseHold = !mouseHold;
+        if (mouseHoldBtn != null) {
+            mouseHoldBtn.setText(mouseHold ? "Soltar o clique" : "Segurar pra arrastar");
+            mouseHoldBtn.setBackground(mouseHold
+                    ? gradient(ACCENT, ACCENT2, 14) : btnBg());
+        }
+        mouseCommand(mouseHold ? "D" : "U");
+        if (mouseStatus != null) {
+            mouseStatus.setText(mouseHold
+                    ? "Clique segurado — arrasta o dedo no touchpad pra arrastar, e toca em Soltar pra largar."
+                    : "Clique solto.");
+        }
+    }
+
+    private void releaseMouseButtons() {
+        mouseHandler.removeCallbacks(mouseLongPress);
+        if (mouseHold || mouseGestureHeld) {
+            mouseHold = false;
+            mouseGestureHeld = false;
+            mouseLongFired = false;
+            if (mouseHoldBtn != null) {
+                mouseHoldBtn.setText("Segurar pra arrastar");
+                mouseHoldBtn.setBackground(btnBg());
+            }
+            mouseCommand("U");
+        }
+    }
+
+    private void resetMouse() {
+        mouseStream = null;
+        mouseMode = 0;
+        mouseStarting = false;
+        mouseHold = false;
+        mouseGestureHeld = false;
+        mouseLongFired = false;
+        synchronized (pendingMouseCmds) {
+            pendingDx = pendingDy = pendingWheel = 0;
+            pendingMouseCmds.clear();
+        }
+        if (adbMouse != null) adbMouse.close();
+        if (mouseHoldBtn != null) {
+            mouseHoldBtn.setText("Segurar pra arrastar");
+            mouseHoldBtn.setBackground(btnBg());
+        }
+        if (mouseStatus != null) {
+            mouseStatus.setText("Arrasta o dedo na área abaixo pra mover o cursor no aparelho.");
+        }
+    }
+
+    private void setMouseStatusReady() {
+        if (mouseStatus == null) return;
+        if (mouseMode == 1) {
+            mouseStatus.setText("Cursor ativado no aparelho — arrasta o dedo aqui pra mover.");
+        } else if (mouseMode == 2) {
+            mouseStatus.setText("Neste aparelho o desenho do cursor pode não aparecer, "
+                    + "mas arrastar e tocar clica onde tu apontar.");
+        }
+    }
+
+    /** Sobe o ajudante do mouse no aparelho (uma vez por conexão). */
+    private void ensureMouse() {
+        AdbClient.RawStream rs = mouseStream;
+        if (rs != null && !rs.closed) return;
+        if (rs != null) { mouseStream = null; mouseMode = 0; }
+        if (!adb.connected || connectedIp.isEmpty()) {
+            if (mouseStatus != null) {
+                mouseStatus.setText("Conecta num aparelho primeiro — ele é achado sozinho "
+                        + "na rede, ou digita o IP na aba Mais.");
+            }
+            return;
+        }
+        if (mouseStarting) return;
+        mouseStarting = true;
+        if (mouseStatus != null) mouseStatus.setText("Preparando o mouse no aparelho...");
+        final String ip = connectedIp;
+        io.execute(() -> {
+            try {
+                int screenW = 1920, screenH = 1080;
+                try {
+                    String wm = adb.shell("wm size");
+                    Matcher m = Pattern.compile("(\\d+)x(\\d+)").matcher(wm);
+                    while (m.find()) { // o último é o tamanho valendo (override)
+                        screenW = Integer.parseInt(m.group(1));
+                        screenH = Integer.parseInt(m.group(2));
+                    }
+                } catch (Exception ignored) {}
+                String have = adb.shell("ls -l /data/local/tmp/mouse.jar 2>/dev/null").trim();
+                if (!have.contains(" " + MouseJar.SIZE + " ")) {
+                    adb.shell("echo " + MouseJar.B64 + " | base64 -d > /data/local/tmp/mouse.jar");
+                }
+                adbMouse.connect(ip, 5555);
+                AdbClient.RawStream stream = adbMouse.openRaw(
+                        "shell:app_process -cp /data/local/tmp/mouse.jar / MouseHelper");
+                mouseStream = stream;
+                stream.setLineListener(line -> ui.post(() -> onMouseHelperLine(line)));
+                writeMouseRaw("S " + screenW + " " + screenH);
+                flushMouse();
+                List<String> queued;
+                synchronized (pendingMouseCmds) {
+                    queued = new ArrayList<>(pendingMouseCmds);
+                    pendingMouseCmds.clear();
+                }
+                for (String cmd : queued) writeMouseRaw(cmd);
+            } catch (Exception e) {
+                mouseStream = null;
+                mouseMode = 0;
+                ui.post(() -> {
+                    if (mouseStatus != null) {
+                        mouseStatus.setText("Não consegui preparar o mouse neste aparelho. "
+                                + "Confere a conexão e tenta de novo tocando no touchpad.");
+                    }
+                });
+            } finally {
+                mouseStarting = false;
+            }
+        });
+    }
+
+    private void onMouseHelperLine(String line) {
+        if (line.startsWith("UHID-OK")) {
+            mouseMode = 1;
+            if (mouseStatus != null) {
+                mouseStatus.setText("Mouse criado no aparelho — arrasta o dedo e vê o cursor se mexer.");
+            }
+            // Confirma de verdade: o mouse virtual tem que aparecer na lista
+            // de dispositivos de entrada do aparelho.
+            io.execute(() -> {
+                try {
+                    Thread.sleep(600);
+                    String devs = adb.shell("cat /proc/bus/input/devices");
+                    boolean seen = devs.contains("LilMouse");
+                    ui.post(() -> {
+                        if (mouseStatus == null || mouseMode != 1) return;
+                        mouseStatus.setText(seen
+                                ? "Cursor ativado no aparelho — arrasta o dedo aqui pra mover."
+                                : "O aparelho aceitou o mouse, mas não confirmei o cursor. "
+                                        + "Arrasta o dedo e vê se ele se mexe na tela.");
+                    });
+                } catch (Exception ignored) {}
+            });
+        } else if (line.startsWith("INJECT-OK")) {
+            mouseMode = 2;
+            setMouseStatusReady();
+        } else if (line.startsWith("ERRO")) {
+            mouseMode = 0;
+            if (mouseStatus != null) {
+                mouseStatus.setText("O mouse não funcionou neste aparelho. "
+                        + "Usa a aba Controle por enquanto.");
+            }
+        }
+    }
+
+    /** Junta os movimentos do dedo e manda em pacotes, sem travar a tela. */
+    private void scheduleMouseFlush() {
+        synchronized (pendingMouseCmds) {
+            if (mouseFlushScheduled) return;
+            mouseFlushScheduled = true;
+        }
+        mouseHandler.postDelayed(() -> {
+            synchronized (pendingMouseCmds) { mouseFlushScheduled = false; }
+            flushMouse();
+        }, 12);
+    }
+
+    private void flushMouse() {
+        AdbClient.RawStream rs = mouseStream;
+        if (rs == null || rs.closed) return; // guarda o movimento até o mouse subir
+        int dx, dy, wheel;
+        synchronized (pendingMouseCmds) {
+            dx = (int) pendingDx;
+            dy = (int) pendingDy;
+            wheel = (int) pendingWheel;
+            pendingDx -= dx;
+            pendingDy -= dy;
+            pendingWheel -= wheel;
+        }
+        if (dx != 0 || dy != 0) writeMouseRaw("M " + dx + " " + dy);
+        if (wheel != 0) writeMouseRaw("W " + wheel);
+    }
+
+    /** Comando de botão (D/U/R): sai depois do movimento já acumulado. */
+    private void mouseCommand(String cmd) {
+        flushMouse();
+        AdbClient.RawStream rs = mouseStream;
+        if (rs == null || rs.closed) {
+            synchronized (pendingMouseCmds) {
+                if (pendingMouseCmds.size() < 20) pendingMouseCmds.add(cmd);
+            }
+            ensureMouse();
+            return;
+        }
+        writeMouseRaw(cmd);
+    }
+
+    private void writeMouseRaw(final String cmd) {
+        mouseIo.execute(() -> {
+            AdbClient.RawStream rs = mouseStream;
+            if (rs == null) return;
+            try {
+                rs.write((cmd + "\n").getBytes("UTF-8"));
+            } catch (Exception e) {
+                mouseStream = null;
+                mouseMode = 0;
+                ui.post(() -> {
+                    if (mouseStatus != null && currentTab == TAB_MOUSE) {
+                        mouseStatus.setText("A conexão do mouse caiu. Toca no touchpad pra tentar de novo.");
+                    }
+                });
+            }
+        });
     }
 
     private LinearLayout buildMidiaTab() {
@@ -681,7 +1164,7 @@ public class MainActivity extends Activity {
         }
         if (added > 0) {
             renderSendItems();
-            selectTab(3);
+            selectTab(4);
         }
     }
 
@@ -708,7 +1191,7 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
         if (added > 0) {
             renderSendItems();
-            selectTab(3);
+            selectTab(4);
             toast(added == 1 ? "Arquivo na fila — toca em Enviar agora"
                     : added + " arquivos na fila — toca em Enviar agora");
         }
@@ -798,7 +1281,7 @@ public class MainActivity extends Activity {
         if (sending) return;
         if (!adb.connected || connectedIp.isEmpty()) {
             toast("Conecta num aparelho primeiro");
-            selectTab(5);
+            selectTab(6);
             return;
         }
         if (sendItems.isEmpty()) { toast("Escolhe pelo menos um arquivo"); return; }
@@ -1011,19 +1494,19 @@ public class MainActivity extends Activity {
         navLp.topMargin = dp(10);
         nav.setLayoutParams(navLp);
 
-        String[] icons = {"✦", "♫", "▦", "⇪", "⌨", "•••"};
-        String[] labels = {"Controle", "Mídia", "Apps", "Enviar", "Teclado", "Mais"};
-        for (int i = 0; i < 6; i++) {
+        String[] icons = {"✦", "↖", "♫", "▦", "⇪", "⌨", "•••"};
+        String[] labels = {"Controle", "Mouse", "Mídia", "Apps", "Enviar", "Teclado", "Mais"};
+        for (int i = 0; i < labels.length; i++) {
             final int index = i;
             LinearLayout tab = new LinearLayout(this);
             tab.setOrientation(LinearLayout.VERTICAL);
             tab.setGravity(Gravity.CENTER);
-            tab.setPadding(dp(4), dp(6), dp(4), dp(6));
+            tab.setPadding(dp(1), dp(6), dp(1), dp(6));
             TextView icon = text(icons[i], 19, MUTED, true);
             icon.setGravity(Gravity.CENTER);
             icon.setPadding(0, 0, 0, 0);
             tab.addView(icon);
-            TextView label = text(labels[i], 10, MUTED, true);
+            TextView label = text(labels[i], 9, MUTED, true);
             label.setGravity(Gravity.CENTER);
             label.setPadding(0, dp(2), 0, dp(4));
             tab.addView(label);
@@ -1051,16 +1534,20 @@ public class MainActivity extends Activity {
             tabIndicators.get(i).setVisibility(active ? View.VISIBLE : View.INVISIBLE);
         }
         vibrate();
-        if (index == 2) ensureAppsLoaded(false);
-        if (index == 3) updateSendDest();
+        if (index == TAB_MOUSE) ensureMouse();
+        else releaseMouseButtons();
+        if (index == 3) ensureAppsLoaded(false);
+        if (index == 4) updateSendDest();
     }
 
     @Override
     protected void onDestroy() {
         polling = false;
         rawStream = null;
+        mouseStream = null;
         adb.close();
         adbRaw.close();
+        adbMouse.close();
         super.onDestroy();
     }
 
@@ -1076,6 +1563,7 @@ public class MainActivity extends Activity {
         setStatus("Conectando em " + ip + "...");
         polling = false;
         rawStream = null;
+        resetMouse();
         adb.close();
         adbRaw.close();
         io.execute(() -> {
@@ -1117,7 +1605,7 @@ public class MainActivity extends Activity {
                 ui.post(() -> {
                     setStatus("Conectado (" + model + ") via " + ip);
                     updateSendDest();
-                    if (currentTab == 2) ensureAppsLoaded(false);
+                    if (currentTab == 3) ensureAppsLoaded(false);
                     else if (appsStatus != null) appsStatus.setText("Toca na aba Apps pra ver os apps do " + model + ".");
                 });
                 startPolling();
@@ -1164,7 +1652,7 @@ public class MainActivity extends Activity {
                             "Achei " + found.size() + " aparelhos na rede. Toca em um pra conectar:");
                     if (!adb.connected) {
                         setStatus("Achei " + found.size() + " aparelhos — escolhe um na aba Mais");
-                        if (auto) selectTab(5);
+                        if (auto) selectTab(6);
                     }
                 }
             });
