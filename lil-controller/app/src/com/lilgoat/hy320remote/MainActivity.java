@@ -243,16 +243,31 @@ public class MainActivity extends Activity {
     private final List<TextView> tabIcons = new ArrayList<>();
     private final List<TextView> tabLabels = new ArrayList<>();
     private final List<View> tabIndicators = new ArrayList<>();
+    private final List<Integer> navTabIndices = new ArrayList<>(); // abas visíveis na barra inferior
+    private View headerView;
+    private View bottomNavView;
     private int currentTab = 0;
 
     // ================= Modo mouse =================
     // Índices das abas: 0 Controle, 1 Mouse, 2 Mídia, 3 Apps, 4 Enviar, 5 Teclado, 6 Mais.
+    // Na barra inferior só vão Controle, Mouse, Mídia, Apps e Mais (5 itens grandes);
+    // Enviar e Teclado moram na grade grande da aba Mais.
     private static final int TAB_MOUSE = 1;
+    private static final int TAB_APPS = 3;
+    private static final int TAB_ENVIAR = 4;
+    private static final int TAB_TECLADO = 5;
+    private static final int TAB_MAIS = 6;
     private volatile AdbClient.RawStream mouseStream;
     private volatile boolean mouseStarting = false;
     private volatile int mouseMode = 0; // 0 = não sei ainda, 1 = cursor de verdade, 2 = modo reserva
     private TextView mouseStatus;
     private Button mouseHoldBtn;
+    private Button mouseDpadBtn;
+    private Button mouseExpandBtn;
+    private LinearLayout mouseSensPanel;
+    private boolean mouseDpadMode = false;  // touchpad vira D-pad (arrastar = setas, toque = OK)
+    private boolean mouseExpanded = false;  // esconde cabeçalho e barra inferior p/ touchpad gigante
+    private float dpadAccX = 0, dpadAccY = 0;
     private float mouseSens = 1.6f;
     private boolean mouseHold = false;          // botão "Segurar" ligado
     private boolean mouseGestureHeld = false;   // dedo segurando (toque longo)
@@ -291,7 +306,8 @@ public class MainActivity extends Activity {
         root.setBackground(bgGradient());
         root.setPadding(dp(16), dp(14), dp(16), dp(10));
 
-        root.addView(buildHeader());
+        headerView = buildHeader();
+        root.addView(headerView);
 
         FrameLayout content = new FrameLayout(this);
         LinearLayout.LayoutParams contentLp = new LinearLayout.LayoutParams(-1, 0, 1f);
@@ -307,7 +323,8 @@ public class MainActivity extends Activity {
         tabPages.add(tabPage(buildMaisTab(ip)));
         for (View page : tabPages) content.addView(page, new FrameLayout.LayoutParams(-1, -1));
 
-        root.addView(buildBottomNav());
+        bottomNavView = buildBottomNav();
+        root.addView(bottomNavView);
         setContentView(root);
         selectTab(0);
         startDiscovery(true);
@@ -432,54 +449,94 @@ public class MainActivity extends Activity {
     // ================= Aba Mouse (touchpad) =================
     private LinearLayout buildMouseTab() {
         LinearLayout page = tabInner();
-        page.setPadding(dp(2), dp(2), dp(2), dp(6));
+        page.setPadding(dp(2), dp(2), dp(2), dp(2));
 
-        LinearLayout head = card();
-        head.addView(sectionTitle("Mouse"));
-        mouseStatus = text("Arrasta o dedo na área abaixo pra mover o cursor no aparelho.",
-                13, MUTED, false);
-        head.addView(mouseStatus);
-        head.addView(text("Toque = clique · segura o dedo e arrasta = arrastar · "
-                + "dois dedos arrastando = rolar a tela · toque com dois dedos = clique direito",
-                12, MUTED, false));
-        page.addView(head);
+        // Fileira de botões redondos no topo (referência), tudo com função real:
+        // ajustes do aparelho, Apps, Mídia, Enviar arquivos, buscar no aparelho
+        // e velocidade do cursor (abre/fecha o painel discreto abaixo do touchpad).
+        LinearLayout topRow = row();
+        topRow.setGravity(Gravity.CENTER);
+        Button settings = roundBtn("⚙", "Ajustes do aparelho", 50, 22);
+        press(settings, () -> key(176), false);
+        topRow.addView(settings);
+        Button apps = roundBtn("▦", "Apps do aparelho", 50, 22);
+        tap(apps, () -> selectTab(TAB_APPS));
+        topRow.addView(apps);
+        Button media = roundBtn("♫", "Mídia", 50, 22);
+        tap(media, () -> selectTab(2));
+        topRow.addView(media);
+        Button send = roundBtn("⇪", "Enviar arquivos pro aparelho", 50, 22);
+        tap(send, () -> selectTab(TAB_ENVIAR));
+        topRow.addView(send);
+        Button search = roundBtn("⌕", "Buscar no aparelho", 50, 24);
+        press(search, () -> key(84), false); // KEYCODE_SEARCH
+        topRow.addView(search);
+        Button sensBtn = roundBtn("≋", "Velocidade do cursor", 50, 22);
+        tap(sensBtn, () -> {
+            if (mouseSensPanel != null) {
+                mouseSensPanel.setVisibility(mouseSensPanel.getVisibility() == View.VISIBLE
+                        ? View.GONE : View.VISIBLE);
+            }
+        });
+        topRow.addView(sensBtn);
+        page.addView(topRow);
 
+        // Status curto e discreto (sem cartão grande roubando o touchpad).
+        // Tocar nele mostra os gestos.
+        mouseStatus = text("Arrasta o dedo no touchpad pra mover o cursor.", 12, MUTED, false);
+        mouseStatus.setGravity(Gravity.CENTER);
+        mouseStatus.setMaxLines(2);
+        mouseStatus.setEllipsize(TextUtils.TruncateAt.END);
+        mouseStatus.setPadding(dp(8), dp(2), dp(8), dp(4));
+        tap(mouseStatus, () -> toast("Arrastar move · toque clica · segurar arrasta · "
+                + "dois dedos rolam · toque com dois dedos = clique direito"));
+        page.addView(mouseStatus);
+
+        // Touchpad enorme, com botõezinhos nos cantos de baixo (referência):
+        // esquerda = modo D-pad e clique; direita = segurar pra arrastar e expandir.
+        FrameLayout padFrame = new FrameLayout(this);
         final TouchpadView pad = new TouchpadView();
-        pad.setBackground(gradient(0xFF2A2140, 0xFF14101F, 26));
+        pad.setBackground(gradient(0xFF241B3A, 0xFF100C1A, 26));
         pad.setElevation(dp(6));
         pad.setContentDescription("Área do mouse: arrasta o dedo pra mover o cursor, toca pra clicar");
-        LinearLayout.LayoutParams padLp = new LinearLayout.LayoutParams(-1, 0, 1f);
-        padLp.topMargin = dp(12);
-        padLp.bottomMargin = dp(4);
-        page.addView(pad, padLp);
+        padFrame.addView(pad, new FrameLayout.LayoutParams(-1, -1));
         pad.setOnTouchListener((view, event) -> onMouseTouch(pad, event));
 
-        LinearLayout row1 = row();
-        Button click = actionButton("Clique", ACCENT);
-        click.setBackground(gradient(ACCENT, ACCENT2, 14));
-        click.setTypeface(Typeface.DEFAULT_BOLD);
+        LinearLayout cornerLeft = row();
+        mouseDpadBtn = roundBtn("✥", "Modo D-pad: arrastar vira setas, toque vira OK", 46, 20);
+        tap(mouseDpadBtn, () -> toggleMouseDpadMode());
+        cornerLeft.addView(mouseDpadBtn);
+        Button click = roundBtn("↖", "Clique", 46, 20);
         press(click, () -> mouseClick(), false);
-        row1.addView(click, weightedBtn());
-        Button right = actionButton("Clique direito", BTN);
-        press(right, () -> mouseCommand("R"), false);
-        row1.addView(right, weightedBtn());
-        page.addView(row1);
+        cornerLeft.addView(click);
+        FrameLayout.LayoutParams leftLp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.LEFT);
+        leftLp.setMargins(dp(10), 0, 0, dp(10));
+        padFrame.addView(cornerLeft, leftLp);
 
-        LinearLayout row2 = row();
-        mouseHoldBtn = actionButton("Segurar pra arrastar", BTN);
+        LinearLayout cornerRight = row();
+        mouseHoldBtn = roundBtn("✋", "Segurar pra arrastar", 46, 20);
         tap(mouseHoldBtn, () -> toggleMouseHold());
-        row2.addView(mouseHoldBtn, weightedBtn());
-        Button back = actionButton("↩ Voltar", BTN);
-        press(back, () -> key(4), false);
-        row2.addView(back, weightedBtn());
-        page.addView(row2);
+        cornerRight.addView(mouseHoldBtn);
+        mouseExpandBtn = roundBtn("⛶", "Expandir o touchpad", 46, 20);
+        tap(mouseExpandBtn, () -> toggleMouseExpanded());
+        cornerRight.addView(mouseExpandBtn);
+        FrameLayout.LayoutParams rightLp = new FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM | Gravity.RIGHT);
+        rightLp.setMargins(0, 0, dp(10), dp(10));
+        padFrame.addView(cornerRight, rightLp);
 
-        LinearLayout sensCard = card();
+        LinearLayout.LayoutParams padLp = new LinearLayout.LayoutParams(-1, 0, 1f);
+        padLp.topMargin = dp(4);
+        padLp.bottomMargin = dp(6);
+        page.addView(padFrame, padLp);
+
+        // Velocidade do cursor: escondida até tocar no botão do topo.
+        mouseSensPanel = card();
+        mouseSensPanel.setVisibility(View.GONE);
         final TextView sensLabel = text("", 13, MUTED, true);
-        sensCard.addView(sensLabel);
+        mouseSensPanel.addView(sensLabel);
         SeekBar sens = new SeekBar(this);
         sens.setMax(100);
-        sens.setProgress(Math.round((mouseSens - 0.5f) / 0.03f));
+        sens.setProgress(Math.max(0, Math.min(100, Math.round((mouseSens - 0.5f) / 0.03f))));
         sens.setProgressTintList(ColorStateList.valueOf(ACCENT));
         sens.setThumbTintList(ColorStateList.valueOf(ACCENT2));
         updateSensLabel(sensLabel);
@@ -495,9 +552,98 @@ public class MainActivity extends Activity {
             @Override public void onStartTrackingTouch(SeekBar bar) {}
             @Override public void onStopTrackingTouch(SeekBar bar) {}
         });
-        sensCard.addView(sens, new LinearLayout.LayoutParams(-1, dp(40)));
-        page.addView(sensCard);
+        mouseSensPanel.addView(sens, new LinearLayout.LayoutParams(-1, dp(40)));
+        page.addView(mouseSensPanel);
+
+        // Navegação grande embaixo (referência): setas, Voltar grande no centro,
+        // recentes e Home. Esquerda/direita ficam no modo D-pad e na aba Controle.
+        LinearLayout navRow = row();
+        navRow.setGravity(Gravity.CENTER_VERTICAL | Gravity.CENTER_HORIZONTAL);
+        Button up = roundBtn("↑", "Seta pra cima", 62, 26);
+        press(up, () -> key(19), true);
+        navRow.addView(up);
+        Button down = roundBtn("↓", "Seta pra baixo", 62, 26);
+        press(down, () -> key(20), true);
+        navRow.addView(down);
+        Button back = roundBtn("◁", "Voltar", 86, 36);
+        back.setBackground(gradient(ACCENT, ACCENT2, 999));
+        press(back, () -> key(4), false);
+        navRow.addView(back);
+        Button recents = roundBtn("⧉", "Apps recentes", 62, 24);
+        press(recents, () -> key(187), false); // KEYCODE_APP_SWITCH
+        navRow.addView(recents);
+        Button home = roundBtn("⌂", "Home", 62, 26);
+        press(home, () -> key(3), false);
+        navRow.addView(home);
+        page.addView(navRow);
+
+        // Fileira menor: volume, clique direito, teclado e power.
+        LinearLayout smallRow = row();
+        smallRow.setGravity(Gravity.CENTER);
+        Button volDown = roundBtn("Vol−", "Diminuir volume", 54, 13);
+        press(volDown, () -> key(25), true);
+        smallRow.addView(volDown);
+        Button volUp = roundBtn("Vol+", "Aumentar volume", 54, 13);
+        press(volUp, () -> key(24), true);
+        smallRow.addView(volUp);
+        Button right = roundBtn("↗", "Clique direito", 54, 22);
+        press(right, () -> mouseCommand("R"), false);
+        smallRow.addView(right);
+        Button keyboard = roundBtn("⌨", "Teclado", 54, 22);
+        tap(keyboard, () -> selectTab(TAB_TECLADO));
+        smallRow.addView(keyboard);
+        Button power = roundBtn("⏻", "Ligar/desligar o aparelho", 54, 22);
+        press(power, () -> key(26), false);
+        smallRow.addView(power);
+        page.addView(smallRow);
         return page;
+    }
+
+    /** Botão redondo da aba Mouse, no visual escuro/violeta do app. */
+    private Button roundBtn(String glyph, String description, int sizeDp, int textSp) {
+        Button b = actionButton(glyph, BTN);
+        b.setTextSize(textSp);
+        b.setContentDescription(description);
+        b.setBackground(roundBtnBg(false));
+        b.setPadding(0, 0, 0, 0);
+        LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(dp(sizeDp), dp(sizeDp));
+        p.setMargins(dp(4), dp(4), dp(4), dp(4));
+        b.setLayoutParams(p);
+        return b;
+    }
+
+    private GradientDrawable roundBtnBg(boolean active) {
+        if (active) return gradient(ACCENT, ACCENT2, 999);
+        GradientDrawable g = new GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM,
+                new int[]{BTN2, BTN});
+        g.setCornerRadius(dp(999));
+        g.setStroke(Math.max(1, dp(1)), BORDER);
+        return g;
+    }
+
+    /** Touchpad vira D-pad: arrastar manda setas, toque manda OK. Tocar de novo volta pro mouse. */
+    private void toggleMouseDpadMode() {
+        mouseDpadMode = !mouseDpadMode;
+        releaseMouseButtons();
+        if (mouseDpadBtn != null) mouseDpadBtn.setBackground(roundBtnBg(mouseDpadMode));
+        if (mouseStatus != null) {
+            mouseStatus.setText(mouseDpadMode
+                    ? "Modo D-pad: arrasta pra mover o foco, toca pra OK."
+                    : "Modo mouse: arrasta o dedo pra mover o cursor.");
+        }
+    }
+
+    /** Expandir esconde cabeçalho e barra inferior; o botão continua no canto pra voltar. */
+    private void toggleMouseExpanded() {
+        mouseExpanded = !mouseExpanded;
+        applyMouseExpanded();
+    }
+
+    private void applyMouseExpanded() {
+        boolean hide = mouseExpanded && currentTab == TAB_MOUSE;
+        if (headerView != null) headerView.setVisibility(hide ? View.GONE : View.VISIBLE);
+        if (bottomNavView != null) bottomNavView.setVisibility(hide ? View.GONE : View.VISIBLE);
+        if (mouseExpandBtn != null) mouseExpandBtn.setBackground(roundBtnBg(mouseExpanded));
     }
 
     private void updateSensLabel(TextView label) {
@@ -548,6 +694,7 @@ public class MainActivity extends Activity {
     }
 
     private boolean onMouseTouch(TouchpadView pad, MotionEvent event) {
+        if (mouseDpadMode) return onDpadTouch(pad, event);
         long now = System.currentTimeMillis();
         switch (event.getActionMasked()) {
             case MotionEvent.ACTION_DOWN:
@@ -650,6 +797,59 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Modo D-pad no touchpad: cada arrasto de ~36dp manda uma seta; toque curto manda OK. */
+    private boolean onDpadTouch(TouchpadView pad, MotionEvent event) {
+        long now = System.currentTimeMillis();
+        switch (event.getActionMasked()) {
+            case MotionEvent.ACTION_DOWN:
+                if (pad.getParent() != null) {
+                    pad.getParent().requestDisallowInterceptTouchEvent(true);
+                }
+                mouseDownAt = now;
+                mouseLastX = event.getX();
+                mouseLastY = event.getY();
+                mouseMoved = 0;
+                dpadAccX = 0;
+                dpadAccY = 0;
+                pad.setFinger(event.getX(), event.getY(), true, false);
+                return true;
+            case MotionEvent.ACTION_MOVE: {
+                float dx = event.getX() - mouseLastX;
+                float dy = event.getY() - mouseLastY;
+                mouseLastX = event.getX();
+                mouseLastY = event.getY();
+                mouseMoved += Math.abs(dx) + Math.abs(dy);
+                dpadAccX += dx;
+                dpadAccY += dy;
+                float step = dp(36);
+                while (Math.abs(dpadAccX) >= step || Math.abs(dpadAccY) >= step) {
+                    if (Math.abs(dpadAccX) >= Math.abs(dpadAccY)) {
+                        key(dpadAccX > 0 ? 22 : 21);
+                        dpadAccX -= Math.signum(dpadAccX) * step;
+                    } else {
+                        key(dpadAccY > 0 ? 20 : 19);
+                        dpadAccY -= Math.signum(dpadAccY) * step;
+                    }
+                    vibrateTick();
+                }
+                pad.setFinger(event.getX(), event.getY(), true, false);
+                return true;
+            }
+            case MotionEvent.ACTION_UP:
+                pad.setFinger(-1, -1, false, false);
+                if (now - mouseDownAt < 300 && mouseMoved < dp(14)) {
+                    vibrateTick();
+                    key(23); // OK
+                }
+                return true;
+            case MotionEvent.ACTION_CANCEL:
+                pad.setFinger(-1, -1, false, false);
+                return true;
+            default:
+                return true;
+        }
+    }
+
     private float centroidY(MotionEvent event) {
         float sum = 0;
         for (int i = 0; i < event.getPointerCount(); i++) sum += event.getY(i);
@@ -663,15 +863,11 @@ public class MainActivity extends Activity {
 
     private void toggleMouseHold() {
         mouseHold = !mouseHold;
-        if (mouseHoldBtn != null) {
-            mouseHoldBtn.setText(mouseHold ? "Soltar o clique" : "Segurar pra arrastar");
-            mouseHoldBtn.setBackground(mouseHold
-                    ? gradient(ACCENT, ACCENT2, 14) : btnBg());
-        }
+        if (mouseHoldBtn != null) mouseHoldBtn.setBackground(roundBtnBg(mouseHold));
         mouseCommand(mouseHold ? "D" : "U");
         if (mouseStatus != null) {
             mouseStatus.setText(mouseHold
-                    ? "Clique segurado — arrasta o dedo no touchpad pra arrastar, e toca em Soltar pra largar."
+                    ? "Clique segurado — arrasta pra mover, toca na mãozinha de novo pra soltar."
                     : "Clique solto.");
         }
     }
@@ -682,10 +878,7 @@ public class MainActivity extends Activity {
             mouseHold = false;
             mouseGestureHeld = false;
             mouseLongFired = false;
-            if (mouseHoldBtn != null) {
-                mouseHoldBtn.setText("Segurar pra arrastar");
-                mouseHoldBtn.setBackground(btnBg());
-            }
+            if (mouseHoldBtn != null) mouseHoldBtn.setBackground(roundBtnBg(false));
             mouseCommand("U");
         }
     }
@@ -702,22 +895,23 @@ public class MainActivity extends Activity {
             pendingMouseCmds.clear();
         }
         if (adbMouse != null) adbMouse.close();
-        if (mouseHoldBtn != null) {
-            mouseHoldBtn.setText("Segurar pra arrastar");
-            mouseHoldBtn.setBackground(btnBg());
-        }
+        if (mouseHoldBtn != null) mouseHoldBtn.setBackground(roundBtnBg(false));
         if (mouseStatus != null) {
-            mouseStatus.setText("Arrasta o dedo na área abaixo pra mover o cursor no aparelho.");
+            mouseStatus.setText("Preparando o mouse no aparelho...");
         }
     }
 
     private void setMouseStatusReady() {
         if (mouseStatus == null) return;
-        if (mouseMode == 1) {
+        if (!adb.connected || connectedIp.isEmpty()) {
+            mouseStatus.setText("Conecta num aparelho primeiro — ele é achado sozinho na rede, ou digita o IP na aba Mais.");
+        } else if (mouseMode == 1) {
             mouseStatus.setText("Cursor ativado no aparelho — arrasta o dedo aqui pra mover.");
         } else if (mouseMode == 2) {
             mouseStatus.setText("Neste aparelho o desenho do cursor pode não aparecer, "
                     + "mas arrastar e tocar clica onde tu apontar.");
+        } else {
+            mouseStatus.setText("Conectado — arrasta o dedo no touchpad pra mover o cursor.");
         }
     }
 
@@ -1164,7 +1358,7 @@ public class MainActivity extends Activity {
         }
         if (added > 0) {
             renderSendItems();
-            selectTab(4);
+            selectTab(TAB_ENVIAR);
         }
     }
 
@@ -1191,7 +1385,7 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
         if (added > 0) {
             renderSendItems();
-            selectTab(4);
+            selectTab(TAB_ENVIAR);
             toast(added == 1 ? "Arquivo na fila — toca em Enviar agora"
                     : added + " arquivos na fila — toca em Enviar agora");
         }
@@ -1281,7 +1475,7 @@ public class MainActivity extends Activity {
         if (sending) return;
         if (!adb.connected || connectedIp.isEmpty()) {
             toast("Conecta num aparelho primeiro");
-            selectTab(6);
+            selectTab(TAB_MAIS);
             return;
         }
         if (sendItems.isEmpty()) { toast("Escolhe pelo menos um arquivo"); return; }
@@ -1441,6 +1635,30 @@ public class MainActivity extends Activity {
     private LinearLayout buildMaisTab(String ip) {
         LinearLayout page = tabInner();
 
+        // Enviar e Teclado saíram da barra inferior (que ficou com 5 itens grandes)
+        // e moram aqui, em cartões grandes e fáceis de achar.
+        LinearLayout more = card();
+        more.addView(sectionTitle("Mais opções"));
+        LinearLayout moreRow = row();
+        Button sendFiles = actionButton("⇪\nEnviar arquivos", BTN);
+        sendFiles.setSingleLine(false);
+        sendFiles.setTextSize(16);
+        sendFiles.setTypeface(Typeface.DEFAULT_BOLD);
+        tap(sendFiles, () -> selectTab(TAB_ENVIAR));
+        LinearLayout.LayoutParams sendLp = weightedBtn();
+        sendLp.height = dp(84);
+        moreRow.addView(sendFiles, sendLp);
+        Button keyboard = actionButton("⌨\nTeclado", BTN);
+        keyboard.setSingleLine(false);
+        keyboard.setTextSize(16);
+        keyboard.setTypeface(Typeface.DEFAULT_BOLD);
+        tap(keyboard, () -> selectTab(TAB_TECLADO));
+        LinearLayout.LayoutParams kbLp = weightedBtn();
+        kbLp.height = dp(84);
+        moreRow.addView(keyboard, kbLp);
+        more.addView(moreRow);
+        page.addView(more);
+
         LinearLayout conn = card();
         conn.addView(sectionTitle("Conexão"));
         conn.addView(text("O app procura sozinho os aparelhos na mesma rede Wi-Fi e conecta. Se achar mais de um, toca no que tu quer controlar.", 13, MUTED, false));
@@ -1487,34 +1705,39 @@ public class MainActivity extends Activity {
     private View buildBottomNav() {
         LinearLayout nav = new LinearLayout(this);
         nav.setOrientation(LinearLayout.HORIZONTAL);
-        nav.setBackground(roundStroke(CARD, 24, BORDER));
+        nav.setBackground(roundStroke(CARD, 26, BORDER));
         nav.setElevation(dp(10));
         nav.setPadding(dp(8), dp(8), dp(8), dp(8));
         LinearLayout.LayoutParams navLp = new LinearLayout.LayoutParams(-1, -2);
         navLp.topMargin = dp(10);
         nav.setLayoutParams(navLp);
 
-        String[] icons = {"✦", "↖", "♫", "▦", "⇪", "⌨", "•••"};
-        String[] labels = {"Controle", "Mouse", "Mídia", "Apps", "Enviar", "Teclado", "Mais"};
+        // Só 5 itens, grandes e com respiro. Enviar/Teclado ficam na aba Mais.
+        int[] tabs = {0, TAB_MOUSE, 2, TAB_APPS, TAB_MAIS};
+        String[] icons = {"✦", "↖", "♫", "▦", "•••"};
+        String[] labels = {"Controle", "Mouse", "Mídia", "Apps", "Mais"};
         for (int i = 0; i < labels.length; i++) {
-            final int index = i;
+            final int index = tabs[i];
             LinearLayout tab = new LinearLayout(this);
             tab.setOrientation(LinearLayout.VERTICAL);
             tab.setGravity(Gravity.CENTER);
-            tab.setPadding(dp(1), dp(6), dp(1), dp(6));
-            TextView icon = text(icons[i], 19, MUTED, true);
+            tab.setMinimumHeight(dp(68));
+            tab.setPadding(dp(2), dp(8), dp(2), dp(8));
+            tab.setContentDescription(labels[i]);
+            TextView icon = text(icons[i], 25, MUTED, true);
             icon.setGravity(Gravity.CENTER);
             icon.setPadding(0, 0, 0, 0);
             tab.addView(icon);
-            TextView label = text(labels[i], 9, MUTED, true);
+            TextView label = text(labels[i], 13, MUTED, true);
             label.setGravity(Gravity.CENTER);
-            label.setPadding(0, dp(2), 0, dp(4));
+            label.setPadding(0, dp(3), 0, dp(5));
             tab.addView(label);
             View indicator = new View(this);
             indicator.setBackground(round(ACCENT, 999));
-            tab.addView(indicator, new LinearLayout.LayoutParams(dp(22), dp(3)));
+            tab.addView(indicator, new LinearLayout.LayoutParams(dp(30), dp(4)));
             tab.setOnClickListener(v -> selectTab(index));
             nav.addView(tab, new LinearLayout.LayoutParams(0, -2, 1f));
+            navTabIndices.add(index);
             tabButtons.add(tab);
             tabIcons.add(icon);
             tabLabels.add(label);
@@ -1526,18 +1749,23 @@ public class MainActivity extends Activity {
     private void selectTab(int index) {
         currentTab = index;
         for (int i = 0; i < tabPages.size(); i++) {
-            boolean active = i == index;
-            tabPages.get(i).setVisibility(active ? View.VISIBLE : View.GONE);
-            tabButtons.get(i).setBackground(active ? roundStroke(0xFF2A2140, 18, 0xFF4C3A75) : null);
+            tabPages.get(i).setVisibility(i == index ? View.VISIBLE : View.GONE);
+        }
+        // Enviar/Teclado moram no Mais: é ele que acende na barra.
+        int navActive = (index == TAB_ENVIAR || index == TAB_TECLADO) ? TAB_MAIS : index;
+        for (int i = 0; i < tabButtons.size(); i++) {
+            boolean active = navTabIndices.get(i) == navActive;
+            tabButtons.get(i).setBackground(active ? roundStroke(0xFF2A2140, 20, 0xFF4C3A75) : null);
             tabIcons.get(i).setTextColor(active ? 0xFFC4B5FD : MUTED);
             tabLabels.get(i).setTextColor(active ? TEXT : MUTED);
             tabIndicators.get(i).setVisibility(active ? View.VISIBLE : View.INVISIBLE);
         }
+        applyMouseExpanded(); // fora da aba Mouse, cabeçalho e barra sempre voltam
         vibrate();
         if (index == TAB_MOUSE) ensureMouse();
         else releaseMouseButtons();
-        if (index == 3) ensureAppsLoaded(false);
-        if (index == 4) updateSendDest();
+        if (index == TAB_APPS) ensureAppsLoaded(false);
+        if (index == TAB_ENVIAR) updateSendDest();
     }
 
     @Override
@@ -1560,7 +1788,7 @@ public class MainActivity extends Activity {
     private void connectTo(final String ip) {
         if (ipField != null) ipField.setText(ip);
         getSharedPreferences("remote", MODE_PRIVATE).edit().putString("ip", ip).apply();
-        setStatus("Conectando em " + ip + "...");
+        setStatus("Conectando...", "Conectando em " + ip + "...");
         polling = false;
         rawStream = null;
         resetMouse();
@@ -1603,14 +1831,21 @@ public class MainActivity extends Activity {
                     injectorMode = false;
                 }
                 ui.post(() -> {
-                    setStatus("Conectado (" + model + ") via " + ip);
+                    setStatus("Conectado", "Conectado (" + model + ") via " + ip);
+                    // Se ele já estava na aba Mouse esperando conectar, o mouse sobe agora
+                    // (antes o cartão ficava dizendo "conecta primeiro" com o topo conectado).
+                    if (currentTab == TAB_MOUSE) ensureMouse();
+                    else setMouseStatusReady();
                     updateSendDest();
-                    if (currentTab == 3) ensureAppsLoaded(false);
+                    if (currentTab == TAB_APPS) ensureAppsLoaded(false);
                     else if (appsStatus != null) appsStatus.setText("Toca na aba Apps pra ver os apps do " + model + ".");
                 });
                 startPolling();
             } catch (Exception e) {
-                ui.post(() -> setStatus("Falhou: " + e.getMessage() + " — confere se tá na mesma rede Wi-Fi e aceita o aviso na tela da TV, se aparecer."));
+                ui.post(() -> {
+                    setStatus("Não conectou", "Falhou: " + e.getMessage() + " — confere se tá na mesma rede Wi-Fi e aceita o aviso na tela da TV, se aparecer.");
+                    setMouseStatusReady();
+                });
             }
         });
     }
@@ -1652,7 +1887,7 @@ public class MainActivity extends Activity {
                             "Achei " + found.size() + " aparelhos na rede. Toca em um pra conectar:");
                     if (!adb.connected) {
                         setStatus("Achei " + found.size() + " aparelhos — escolhe um na aba Mais");
-                        if (auto) selectTab(6);
+                        if (auto) selectTab(TAB_MAIS);
                     }
                 }
             });
@@ -2138,7 +2373,7 @@ public class MainActivity extends Activity {
                 if (!adb.connected) { ui.post(() -> toast("Não conectado")); return; }
                 adb.shell(cmd);
             } catch (Exception e) {
-                ui.post(() -> setStatus("Erro: " + e.getMessage()));
+                ui.post(() -> setStatus("Erro", "Erro: " + e.getMessage()));
             }
         });
     }
@@ -2360,9 +2595,12 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
     }
 
-    private void setStatus(String s) {
+    private void setStatus(String s) { setStatus(s, s); }
+
+    /** Topo mostra o status simples; o detalhe técnico (modelo/IP) fica na aba Mais. */
+    private void setStatus(String s, String detail) {
         if (status != null) status.setText(s);
-        if (statusDetail != null) statusDetail.setText(s);
+        if (statusDetail != null) statusDetail.setText(detail);
         if (statusDot != null) {
             int color = s.startsWith("Conectado") ? GREEN
                     : s.startsWith("Conectando") ? AMBER : RED;
